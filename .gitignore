@@ -58,7 +58,11 @@ apps/server/web/*
 *.sqlite3-*
 *.db
 *.tsbuildinfo
-/.codex/
+# Share the project Run action; keep other local Codex state private.
+/.codex/*
+!/.codex/environments/
+/.codex/environments/*
+!/.codex/environments/environment.toml
 /apps/server/context/
 
 # Reproducible test and deployment output

@@ -1,0 +1,20 @@
+# Build and run the native Cue app from this checkout.
+version = 1
+name = "Cue"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "运行"
+icon = "run"
+command = '''
+set -e
+cd "$(git rev-parse --show-toplevel)"
+if [ -f ../_tools/env.sh ]; then
+  . ../_tools/env.sh
+fi
+bash apps/macos/scripts/build-app.sh
+exec apps/macos/output.noindex/Cue.app/Contents/MacOS/Cue
+'''
+platform = "darwin"
