@@ -87,3 +87,11 @@ The models assume atomic SQLite transitions, ordered commit confirmations, accur
 Cloud tests passed 80/80. Desktop capture passed 55, with one Windows compositor-specific test skipped on macOS. All 11 cross-client scenarios passed. The native offline program passed 19 checks including the generated mailbox traces. The native audio-delivery harness passed 121 checks. Electron exercised capture continuity, the Windows overlay, the Mac content bridge, the hosted remote page and real PDF/DOCX extraction with the network blocked outside loopback. The Worker artifact and schema migrations validated. The signed Mac build passed strict signature verification. The Windows x64 installer was built and its contents inspected.
 
 These results cover the checked-out source and local build artifacts. Production deployment, installation, physical Mac/Windows audio capture and a paid provider round trip were outside this run. The project's existing decision to skip another hour-long live test still applies.
+
+## Production deployment
+
+On 2026-12-03 at 10:18:43 UTC, Sites confirmed deployment `appgdep_6b1141f726e48191a02f9b4f425d07e8` succeeded for **version 44** at [cue.siyidu.com](https://cue.siyidu.com). The saved version points to private cloud commit `3e56a196d1a7a3c79a027ab9ab464c789681e1c2`, pinned by outer commit `45e715c`. The existing owner-only policy and environment revision 3 were in use. All 80 cloud tests and Worker artifact validation passed during release packaging.
+
+Authenticated GETs to the production domain returned the interview and settings pages. Both contained the built HTML plus a hosting insertion and referenced the expected assets. The entry script (968,699 bytes), deferred highlighter (1,822,923 bytes), stylesheet (800,156 bytes) and theme script all matched local bytes. The connected Cue MCP successfully read the material catalog.
+
+The archive included additive index migrations `0010_read_indexes` and `0011_message_reads`. Sites applies hosted migrations during deployment. The live D1 overview returned the existing `DB` binding and 21 user tables. It exposes neither index definitions nor a migration ledger for direct inspection. This publication updated the cloud service and hosted web client. The previously installed desktop binaries keep their existing versions.
