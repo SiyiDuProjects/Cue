@@ -201,21 +201,19 @@ export class DirectTranscription {
         });
       }
     }
-    if (this.connected)
-      for (const p of this.outbox.values())
-        if (!p.error && p.next <= now) {
-          p.next = now + Math.min(30000, 3000 * 2 ** Math.min(p.attempt++, 4));
-          this.transmit(p.value).catch(() => {
-            /* The snapshot remains until acknowledged. */
-          });
-          if (p.attempt > 1 && !this.saveProblem) {
-            this.saveProblem = "转录暂未保存，正在重试。";
-            this.emit({ type: "transcription_save", detail: this.saveProblem });
-          }
-        }
+    for (const p of this.outbox.values()) this.sendDue(p, now);
     if (!this.channels.size && !this.outbox.size) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+  }
+  sendDue(p, now) {
+    if (!this.connected || p.error || p.next > now) return;
+    p.next = now + Math.min(30000, 3000 * 2 ** Math.min(p.attempt++, 4));
+    this.transmit(p.value).catch(() => {}); // Retain until the exact revision is acknowledged.
+    if (p.attempt > 1 && !this.saveProblem) {
+      this.saveProblem = "转录暂未保存，正在重试。";
+      this.emit({ type: "transcription_save", detail: this.saveProblem });
     }
   }
   transmit(value) {
@@ -485,15 +483,16 @@ export class DirectTranscription {
       status: t.status,
     };
     const previous = this.outbox.get(t.id);
-    this.outbox.set(t.id, {
+    const snapshot = {
       value,
       turn: t,
       channel: c,
       attempt: previous?.attempt ?? 0,
       next: previous?.attempt > 1 ? previous.next : 0,
-    });
+    };
+    this.outbox.set(t.id, snapshot);
     this.ensureTimer();
-    this.tick();
+    this.sendDue(snapshot, t.published);
   }
   pcm(role, buffer) {
     const c = this.active.get(role);
@@ -684,8 +683,7 @@ export class DirectTranscription {
       const channels = [...this.channels.values()].filter((c) => !c.closed);
       const retained = [...this.outbox.values()].map((p) => p.turn);
       const { cut, records } = await this.boundary(channels, abort.signal);
-      for (const t of retained) if (!records.includes(t)) records.push(t);
-      await this.saved(records, abort.signal);
+      await this.saved([...new Set([...records, ...retained])], abort.signal);
       abort.signal.throwIfAborted();
       if (waitForImages)
         await observe(waitForImages(abort.signal), abort.signal);

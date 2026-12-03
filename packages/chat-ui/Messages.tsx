@@ -1,4 +1,4 @@
-import React, {
+import {
   Children,
   isValidElement,
   memo,
@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -205,19 +206,17 @@ export function OneExchange({
   messages: Message[];
   onTurn?: (newest: boolean) => void;
 }) {
-  // null follows the newest exchange; a number keeps an earlier one open.
-  const [page, setPage] = useState<number | null>(null);
-  const count = useRef(messages.length);
-  useEffect(() => {
-    if (messages.length > count.current) setPage(null);
-    count.current = messages.length;
-  }, [messages.length]);
-  const index =
-    page === null || page >= messages.length ? messages.length - 1 : page;
+  const latest = messages[messages.length - 1]?.id;
+  const [page, setPage] = useState<{ id: string; latest: string } | null>(null);
+  const chosen =
+    page && page.latest === latest
+      ? messages.findIndex((m) => m.id === page.id)
+      : -1;
+  const index = chosen >= 0 ? chosen : messages.length - 1;
   if (index < 0) return null;
   const turn = (to: number) => {
     const newest = to === messages.length - 1;
-    setPage(newest ? null : to);
+    setPage(newest ? null : { id: messages[to].id, latest });
     onTurn?.(newest);
   };
   return (
@@ -251,5 +250,49 @@ export function OneExchange({
         </nav>
       )}
     </>
+  );
+}
+
+/** Both desktop windows follow streamed text until the user scrolls or pages back. */
+export function DesktopConversation({
+  messages,
+  column,
+  maxHeight,
+}: {
+  messages: Message[];
+  column?: RefObject<HTMLDivElement | null>;
+  maxHeight?: number;
+}) {
+  const list = useRef<HTMLDivElement>(null),
+    follow = useRef(true);
+  const latest = messages[messages.length - 1]?.id,
+    previous = useRef(latest);
+  useEffect(() => {
+    if (latest !== previous.current) follow.current = true;
+    previous.current = latest;
+    if (list.current && follow.current)
+      list.current.scrollTop = list.current.scrollHeight;
+  }, [messages, latest]);
+  return (
+    <div
+      ref={list}
+      className={"conversation exchange-view" + (column ? " content-view" : "")}
+      style={{ maxHeight }}
+      aria-label="回答"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
+      }}
+    >
+      <div className="column" ref={column}>
+        <OneExchange
+          messages={messages}
+          onTurn={(newest) => {
+            follow.current = newest;
+            if (list.current) list.current.scrollTop = 0;
+          }}
+        />
+      </div>
+    </div>
   );
 }

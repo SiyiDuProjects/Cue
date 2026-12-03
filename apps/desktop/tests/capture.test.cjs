@@ -312,3 +312,219 @@ test('audio finish forwards the final PCM before closing the media', async () =>
   assert.equal(context.state, 'closed');
   handle.stop(); assert.equal(track.stops, 1);
 });
+
+test("Windows schedules a drain only while commands face socket backpressure", async () => {
+  for (const count of [1, 3, 20]) {
+    let socket;
+    class Socket {
+      static OPEN = 1;
+      constructor() {
+        socket = this;
+        this.readyState = 1;
+        this.bufferedAmount = 0;
+        this.sent = [];
+      }
+      send(raw) {
+        this.sent.push(JSON.parse(raw));
+      }
+    }
+    const drains = new Map(),
+      intervals = [],
+      clock = {
+        setTimeout(fn, ms) {
+          assert.equal(ms, 10);
+          drains.set(fn, fn);
+          return fn;
+        },
+        setInterval(fn, ms) {
+          intervals.push(ms);
+          return fn;
+        },
+      };
+    const window = {
+      ...clock,
+      addEventListener() {},
+      cueCaptureHost: {
+        origin: "https://synthetic.invalid",
+        connect: async () => {},
+        request: () => new Promise(() => {}),
+      },
+    };
+    compile("src/captureClient.ts", {
+      window,
+      WebSocket: Socket,
+      clearTimeout: (id) => drains.delete(id),
+      clearInterval() {},
+      require(name) {
+        if (name.endsWith("directTranscription"))
+          return {
+            directTranscription: (send) => ({
+              handle: () => false,
+              control: send,
+              reset() {},
+            }),
+          };
+        if (name.endsWith("bridge")) return { receive() {} };
+        if (name.endsWith("audioCapture")) return {};
+        throw Error(name);
+      },
+    });
+    await window.cue.connect();
+    socket.onmessage({
+      data: JSON.stringify({
+        type: "session_ready",
+        protocol: "cue-chat-v4",
+        generation: "desk",
+      }),
+    });
+    assert.deepEqual(intervals, [5000]);
+    socket.bufferedAmount = 24000;
+    for (let i = 0; i < count; i++)
+      await window.cue.command({ type: "history", i });
+    const runDrain = () => {
+      assert.equal(drains.size, 1);
+      const [fn] = drains.values();
+      drains.delete(fn);
+      fn();
+    };
+    runDrain();
+    assert.equal(socket.sent.length, 0);
+    socket.bufferedAmount = 0;
+    runDrain();
+    assert.deepEqual(
+      socket.sent.map((v) => v.i),
+      Array.from({ length: count }, (_, i) => i),
+    );
+    assert.equal(drains.size, 0);
+  }
+});
+
+test("a late permission, startup or shutdown result cannot stop a later recording", async () => {
+  for (const stage of ["interviewer", "candidate", "upstream", "shutdown"]) {
+    const streams = [],
+      live = new Set(),
+      sockets = [],
+      events = [],
+      staleCallbacks = [];
+    let attempt = 1,
+      release,
+      finishes = 0,
+      directStops = 0;
+    const gate = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    class Socket {
+      static OPEN = 1;
+      constructor() {
+        this.readyState = 1;
+        this.bufferedAmount = 0;
+        sockets.push(this);
+      }
+      send() {}
+      event(v) {
+        this.onmessage({ data: JSON.stringify(v) });
+      }
+    }
+    const window = {
+      cueCaptureHost: {
+        origin: "https://synthetic.invalid",
+        connect: async () => {},
+        request: () => new Promise(() => {}),
+      },
+      setInterval: () => 1,
+      setTimeout: () => 1,
+      addEventListener() {},
+    };
+    compile("src/captureClient.ts", {
+      window,
+      WebSocket: Socket,
+      clearTimeout() {},
+      clearInterval() {},
+      require(name) {
+        if (name.endsWith("bridge")) return { receive: (e) => events.push(e) };
+        if (name.endsWith("directTranscription"))
+          return {
+            directTranscription: () => ({
+              handle: () => false,
+              reset() {},
+              stop() {
+                directStops++;
+              },
+              start: async () => {
+                if (attempt === 1 && stage === "upstream") await gate();
+              },
+            }),
+          };
+        return {
+          requestCaptureStream: async (role) => {
+            const key = attempt + ":" + role,
+              stream = {
+                key,
+                getTracks: () => [
+                  {
+                    stop() {
+                      live.delete(key);
+                    },
+                  },
+                ],
+              };
+            streams.push(stream);
+            live.add(key);
+            if (attempt === 1 && role === stage) await gate();
+            return stream;
+          },
+          startLocalAudioCapture: ({ stream, onEnded }) => {
+            staleCallbacks.push(onEnded);
+            return {
+              stop() {
+                live.delete(stream.key);
+              },
+              async finish() {
+                if (stage === "shutdown" && finishes++ === 0) await gate();
+                live.delete(stream.key);
+                return true;
+              },
+            };
+          },
+        };
+      },
+    });
+    const connect = async () => {
+      await window.cue.connect();
+      sockets
+        .at(-1)
+        .event({
+          type: "session_ready",
+          protocol: "cue-chat-v4",
+          generation: "desk",
+        });
+    };
+    await connect();
+    let pending;
+    if (stage === "shutdown") {
+      await window.cue.audio(true);
+      pending = window.cue.audio(false);
+      const socket = sockets.at(-1);
+      socket.readyState = 3;
+      socket.onclose();
+      await connect();
+    } else {
+      pending = assert.rejects(window.cue.audio(true), /取消/);
+      await new Promise(setImmediate);
+      await window.cue.audio(false);
+    }
+    assert.equal(typeof release, "function");
+    attempt = 2;
+    await window.cue.audio(true);
+    const stopCount = directStops;
+    release();
+    await pending;
+    if (stage === "shutdown") staleCallbacks[0]();
+    await new Promise(setImmediate);
+    assert.deepEqual([...live].sort(), ["2:candidate", "2:interviewer"], stage);
+    assert.equal(directStops, stopCount, stage);
+    await window.cue.audio(false);
+    assert.equal(live.size, 0);
+  }
+});

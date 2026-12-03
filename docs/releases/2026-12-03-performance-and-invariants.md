@@ -1,5 +1,7 @@
 # Cue performance and invariant checks
 
+The [final measurements and coverage inventory](2026-12-03-cue-verification.md) compare the same starting revisions with the completed changes. This page records the intermediate results at desktop `b85ab62` and cloud `d4b86be`.
+
 Compared with desktop `9fcc550` and cloud `765d6ff` on Apple silicon using Node 24.21.0. The figures below measure the local implementation with in-memory SQLite, synthetic media and a simulated provider. Network latency to Sites and OpenAI, actual recognition, and model generation time remain unmeasured.
 
 ## Latency

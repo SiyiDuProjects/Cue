@@ -2,6 +2,7 @@ import {
   AnswerButton,
   ConnectionStatus,
   ErrorNotice,
+  FollowupInput,
   RecordButton,
   ShotButton,
   Tip,
@@ -20,7 +21,7 @@ import {
 import { type Event } from "./bridge";
 import {
   appendAnswerDelta,
-  OneExchange,
+  DesktopConversation,
   busy,
   shortcut,
   type Message,
@@ -72,9 +73,6 @@ export default function App() {
     [remoteOpen, setRemoteOpen] = useState(false),
     [audioSource, setAudioSource] = useState("");
   const root = useRef<HTMLDivElement>(null),
-    list = useRef<HTMLDivElement>(null),
-    input = useRef<HTMLTextAreaElement>(null),
-    follow = useRef(true),
     remoteGeneration = useRef(""),
     remoteBusy = useRef(false),
     shooting = useRef(false),
@@ -126,7 +124,6 @@ export default function App() {
   /** Answers are one timeline like transcripts: the last hour. */
   function loadHistory() {
     setMessages([]);
-    follow.current = true;
     void attempt(() => command({ type: "history" }));
   }
   const uploadQueue = useRef<UploadQueue | null>(null);
@@ -427,10 +424,6 @@ export default function App() {
     return () => window.removeEventListener("cue:event", listener);
   }, []);
   useEffect(() => {
-    if (follow.current && list.current)
-      list.current.scrollTop = list.current.scrollHeight;
-  }, [messages]);
-  useEffect(() => {
     localStorage.setItem("cue.effort", effort);
   }, [effort]);
   useEffect(() => {
@@ -491,13 +484,6 @@ export default function App() {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => {
-    // Grow with the draft up to a few lines, then scroll.
-    const el = input.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 120) + "px";
-  }, [text, expanded]);
   const active = messages.find(busy),
     sending = !!active || !!pending,
     audioBusy = ["starting", "stopping"].includes(audio),
@@ -643,83 +629,43 @@ export default function App() {
       {captionsOn && audio === "active" && <CaptionStrip text={captionText} />}
       {expanded && (
         <section className="card glass" aria-label="回答">
-          <>
-            <div
-              className="conversation exchange-view"
-              ref={list}
-              style={{ maxHeight: limit }}
-              onScroll={() => {
-                const el = list.current!;
-                follow.current =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 70;
-              }}
-            >
-              <div className="column">
-                <OneExchange
-                  messages={messages}
-                  onTurn={(newest) => {
-                    follow.current = newest;
-                    if (list.current) list.current.scrollTop = 0;
-                  }}
-                />
+          <DesktopConversation messages={messages} maxHeight={limit} />
+          <div className="composer">
+            {selected.length > 0 && (
+              <div className="attachments">
+                {selected.map((id, index) => (
+                  <div className="attachment" key={id}>
+                    {previews[id] ? (
+                      <img src={previews[id]} alt={"截图 " + (index + 1)} />
+                    ) : (
+                      <span>截图 {index + 1}</span>
+                    )}
+                    <button
+                      aria-label="移除附件"
+                      onClick={() =>
+                        setSelected((s) => s.filter((x) => x !== id))
+                      }
+                    >
+                      <X weight="bold" />
+                    </button>
+                  </div>
+                ))}
               </div>
+            )}
+            <div className="composer-row">
+              <FollowupInput
+                text={text}
+                ask={ask}
+                collapse={() => setExpanded(false)}
+                setText={(value) => {
+                  setText(value);
+                  localStorage.setItem("cue.draft", value);
+                }}
+              />
+              <kbd className="shortcut-hint">{shortcut}</kbd>
+              <AnswerButton {...answerButton} />
             </div>
-            <div className="composer">
-              {selected.length > 0 && (
-                <div className="attachments">
-                  {selected.map((id, index) => (
-                    <div className="attachment" key={id}>
-                      {previews[id] ? (
-                        <img src={previews[id]} alt={"截图 " + (index + 1)} />
-                      ) : (
-                        <span>截图 {index + 1}</span>
-                      )}
-                      <button
-                        aria-label="移除附件"
-                        onClick={() =>
-                          setSelected((s) => s.filter((x) => x !== id))
-                        }
-                      >
-                        <X weight="bold" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div className="composer-row">
-                <textarea
-                  ref={input}
-                  rows={1}
-                  aria-label="追问或补充"
-                  placeholder="追问或补充…"
-                  value={text}
-                  // The window takes keyboard focus only for typing here.
-                  onPointerDown={() => void window.cue.focus?.(true)}
-                  onBlur={() => void window.cue.focus?.(false)}
-                  onChange={(e) => {
-                    setText(e.target.value);
-                    localStorage.setItem("cue.draft", e.target.value);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      setExpanded(false);
-                      e.currentTarget.blur();
-                    }
-                    if (
-                      e.key === "Enter" &&
-                      (e.metaKey || e.ctrlKey) &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault();
-                      void ask();
-                    }
-                  }}
-                />
-                <kbd className="shortcut-hint">{shortcut}</kbd>
-                <AnswerButton {...answerButton} />
-              </div>
-            </div>
-          </>
+          </div>
         </section>
       )}
     </div>

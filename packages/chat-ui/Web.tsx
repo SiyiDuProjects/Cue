@@ -2,6 +2,7 @@ import {
   AnswerButton,
   ConnectionStatus,
   ErrorNotice,
+  FollowupInput,
   RecordButton,
   ShotButton,
 } from "./Controls";
@@ -84,7 +85,7 @@ async function api(
 
 export default function Web() {
   const [view, setView] = useState<View | null>(null),
-    [answers, setAnswers] = useState<Record<string, Answer>>({}),
+    [answers, setAnswers] = useState(() => new Map<string, Answer>()),
     // command id → type, until its receipt settles
     [pending, setPending] = useState<Record<string, string>>({}),
     [shots, setShots] = useState<
@@ -95,8 +96,9 @@ export default function Web() {
     [effort, setEffort] = useState(stored("cue.effort"));
   const after = useRef(0),
     waiting = useRef(pending),
-    submitting = useRef<Promise<Receipt> | null>(null),
+    submitting = useRef<Promise<void>>(Promise.resolve()),
     refreshing = useRef(false),
+    receiptOffset = useRef(0),
     drafts = useRef<Record<string, string>>({}),
     textNow = useRef(text);
   textNow.current = text;
@@ -117,13 +119,20 @@ export default function Web() {
     });
     for (const r of done) {
       if (waiting.current[r.id] === "shot") {
-        setShots((s) => ({
-          ...s,
-          [r.id]:
-            r.status === "completed" && r.result.image === r.id
-              ? { state: "ready" }
-              : { state: "failed", detail: r.detail || "截图保存未确认。" },
-        }));
+        setShots((s) =>
+          !s[r.id]
+            ? s
+            : {
+                ...s,
+                [r.id]:
+                  r.status === "completed" && r.result.image === r.id
+                    ? { state: "ready" }
+                    : {
+                        state: "failed",
+                        detail: r.detail || "截图保存未确认。",
+                      },
+              },
+        );
       }
       if (
         r.status === "completed" &&
@@ -141,7 +150,13 @@ export default function Web() {
     refreshing.current = true;
     try {
       // The server reads at most eight receipts per request; the rest follow.
-      const ids = Object.keys(waiting.current).slice(0, 8);
+      const pendingIDs = Object.keys(waiting.current);
+      const start = receiptOffset.current % (pendingIDs.length || 1);
+      const ids = pendingIDs
+        .slice(start)
+        .concat(pendingIDs.slice(0, start))
+        .slice(0, 8);
+      receiptOffset.current = start + ids.length;
       const v: View = await api(
         "GET",
         undefined,
@@ -159,19 +174,21 @@ export default function Web() {
           ),
         ),
       );
-      if (v.answers.length) {
-        after.current = Math.max(
-          after.current,
-          ...v.answers.map((a) => a.updated),
-        );
-        setAnswers((old) => {
-          const next = { ...old };
-          for (const a of v.answers) next[a.id] = a;
-          for (const [id, a] of Object.entries(next))
-            if (a.created < v.now - 3600000) delete next[id];
-          return next;
-        });
-      }
+      for (const a of v.answers)
+        after.current = Math.max(after.current, a.updated);
+      setAnswers((old) => {
+        const since = v.now - 3600000;
+        if (
+          !v.answers.length &&
+          Array.from(old.values()).every((a) => a.created >= since)
+        )
+          return old;
+        const next = new Map(old);
+        for (const a of v.answers) next.set(a.id, a);
+        for (const [id, a] of next)
+          if (a.created < since) next.delete(id);
+        return next;
+      });
       settle(v.commands);
     } finally {
       refreshing.current = false;
@@ -193,7 +210,7 @@ export default function Web() {
     // Order desktop commands by click, even if two HTTP requests would arrive out of order.
     // Only wait for D1 to enqueue the preceding command, never for its desktop action.
     const deadline = Date.now() + 15000;
-    const submitted = Promise.resolve(submitting.current).then(() => {
+    const submitted: Promise<Receipt> = submitting.current.then(() => {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw Error("指令已过期，请检查电脑状态。");
       return api(
@@ -203,7 +220,10 @@ export default function Web() {
         AbortSignal.timeout(remaining),
       );
     });
-    submitting.current = submitted;
+    submitting.current = submitted.then(
+      () => {},
+      () => {},
+    );
     try {
       settle([await submitted]);
       return true;
@@ -223,15 +243,12 @@ export default function Web() {
       delete drafts.current[id];
       setError(e instanceof Error ? e.message : String(e));
       return false;
-    } finally {
-      if (submitting.current === submitted) submitting.current = null;
     }
   }
 
   // Poll while the page is visible: faster while something is in flight.
-  const list = Object.values(answers).sort(
-    (a, b) => a.created - b.created || a.id.localeCompare(b.id),
-  );
+  // Map and stable sort preserve server insertion order for same-millisecond clicks.
+  const list = Array.from(answers.values()).sort((a, b) => a.created - b.created);
   const now = view?.now ?? Date.now(),
     messages: Message[] = list.map((a) =>
       stalled(a, now)
@@ -499,23 +516,7 @@ export default function Web() {
             </div>
           )}
           <div className="composer-row">
-            <textarea
-              rows={1}
-              aria-label="追问或补充"
-              placeholder="追问或补充…"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  (e.metaKey || e.ctrlKey) &&
-                  !e.nativeEvent.isComposing
-                ) {
-                  e.preventDefault();
-                  void ask();
-                }
-              }}
-            />
+            <FollowupInput text={text} setText={setText} ask={ask} />
             <AnswerButton {...answerButton} />
           </div>
         </div>

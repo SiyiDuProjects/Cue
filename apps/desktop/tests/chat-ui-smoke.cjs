@@ -340,6 +340,16 @@ app
         await js("document.querySelector('.reconnect')===null"),
         true,
       );
+      if (!await js("document.querySelector('.card')!==null")) await click('[aria-label="展开"]');
+      const history = ids => event({type:"history", messages:ids.map(id=>({id,created:Date.now(),status:"completed",text:id,answer:id,detail:""}))});
+      const shown = id => wait("document.querySelector('.assistant-message')?.textContent.includes("+JSON.stringify(id)+")");
+      for (const prefix of ["short", "longer"]) {
+        const ids=[0,1,2,3,4].map(i=>prefix+"-"+i);
+        await history(ids.slice(0,4)); await shown(ids[3]);
+        await click('[aria-label="上一条"]'); await shown(ids[2]);
+        await history(ids.slice(1,4)); await shown(ids[2]);
+        await history(ids.slice(2)); await shown(ids[4]);
+      }
       console.log(
         "PASS overlay: one answer timeline without chat commands, web remote status/commands/switch, content-sized window, focus only for typing, screenshot attachment, streaming reasoning/Markdown/table/math, copy, one exchange with paging, native menu depth/source/failure, scrollable interviewer captions and manual reconnect; all network blocked",
       );

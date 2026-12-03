@@ -4,10 +4,7 @@ import {
   type AudioCaptureHandle,
 } from "./audioCapture";
 import { receive, type Event } from "../../../packages/chat-ui/bridge";
-import {
-  directTranscription,
-  installMacTranscription,
-} from "./directTranscription";
+import { directTranscription } from "./directTranscription";
 const host = (window as any).cueCaptureHost;
 if (host) {
   let socket: WebSocket | undefined,
@@ -35,19 +32,16 @@ if (host) {
       if (role === "interviewer") receive({ type: "caption", item, text });
     },
   );
-  const wait = async (test: () => boolean, ms: number) => {
-    const until = Date.now() + ms;
-    while (!test()) {
-      if (Date.now() > until) throw Error("操作超时，请检查连接。");
-      await new Promise((r) => setTimeout(r, 20));
-    }
-  };
+  let drainTimer: number | undefined;
   function drain() {
     if (!ready || socket?.readyState !== WebSocket.OPEN) return;
-    while (queue.length && socket.bufferedAmount < 24000) {
-      const value = queue.shift()!;
-      socket.send(value);
-    }
+    while (queue.length && socket.bufferedAmount < 24000)
+      socket.send(queue.shift()!);
+    if (queue.length && drainTimer === undefined)
+      drainTimer = window.setTimeout(() => {
+        drainTimer = undefined;
+        drain();
+      }, 10);
   }
   function send(value: Event) {
     if (!ready) throw Error("连接尚未就绪。");
@@ -71,6 +65,7 @@ if (host) {
   function endLocal() {
     direct.reset();
     generation++;
+    stopping = undefined;
     marking = undefined;
     handles.forEach((h) => h.stop());
     handles.clear();
@@ -124,6 +119,8 @@ if (host) {
       remoteEpoch++;
       endLocal();
       queue.length = 0;
+      clearTimeout(drainTimer);
+      drainTimer = undefined;
       clearInterval(heartbeat);
       receive({
         type: "disconnected",
@@ -165,23 +162,26 @@ if (host) {
   }
   async function stop() {
     if (stopping) return stopping;
-    generation++;
+    const epoch = ++generation;
     releaseMark();
     phase = "stopping";
-    stopping = (async () => {
-      let complete = true;
-      for (const h of handles.values())
-        if (!(await h.finish())) complete = false;
+    const finishing = [...handles.values()].map(async (h) => {
+      try {
+        return await h.finish();
+      } catch {
+        h.stop();
+        return false;
+      }
+    });
+    stopping = Promise.all(finishing).then((results) => {
+      if (generation !== epoch) return;
       handles.clear();
+      stopping = undefined;
+      phase = "idle";
       direct.stop();
       receive({ type: "stopped" });
-      phase = "idle";
-      if (!complete) report("本机音频收尾失败，最后一段声音可能缺失。");
-    })().finally(() => {
-      generation++;
-      handles.clear();
-      phase = "idle";
-      stopping = undefined;
+      if (results.includes(false))
+        report("本机音频收尾失败，最后一段声音可能缺失。");
     });
     return stopping;
   }
@@ -197,15 +197,18 @@ if (host) {
         if (epoch !== generation) throw Error("启动已取消。");
       }
       await direct.start();
-      phase = "active";
       if (!ready || epoch !== generation) throw Error("转录启动已取消。");
+      phase = "active";
       for (const [role, stream] of streams)
         handles.set(
           role,
           startLocalAudioCapture({
             stream,
             onChunk: (data) => pcm(role, data),
-            onEnded: () => void stop().catch((e) => report(String(e))),
+            onEnded: () => {
+              if (epoch === generation)
+                void stop().catch((e) => report(String(e)));
+            },
             onHealthChange: (h) => {
               if (h.phase === "error" || h.phase === "interrupted")
                 report(h.detail);
@@ -214,7 +217,7 @@ if (host) {
         );
     } catch (e) {
       streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
-      await stop().catch(() => {});
+      if (epoch === generation) await stop().catch(() => {});
       throw e;
     }
   }
@@ -283,10 +286,10 @@ if (host) {
   window.addEventListener("beforeunload", () => {
     stopped = true;
     remoteEpoch++;
+    clearTimeout(drainTimer);
     clearTimeout(retry);
     clearInterval(heartbeat);
     endLocal();
     socket?.close();
   });
-  window.setInterval(drain, 10);
-} else installMacTranscription();
+}

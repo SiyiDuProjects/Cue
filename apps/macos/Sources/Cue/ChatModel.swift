@@ -169,17 +169,12 @@ struct Caption: Identifiable {
         messages = Self.lastHour(messages + [message])
       }
       sendRender()
-    case "answer_delta":
-      // The answer view applies the same delta; keep this copy in step.
+    case "answer_delta", "answer_reasoning":
       guard let id = e["id"] as? String, let delta = e["delta"] as? String,
         let index = messages.firstIndex(where: { $0["id"] as? String == id })
       else { return }
-      messages[index]["answer"] = (messages[index]["answer"] as? String ?? "") + delta
-    case "answer_reasoning":
-      guard let id = e["id"] as? String, let delta = e["delta"] as? String,
-        let index = messages.firstIndex(where: { $0["id"] as? String == id })
-      else { return }
-      messages[index]["reasoning"] = (messages[index]["reasoning"] as? String ?? "") + delta
+      let field = e["type"] as? String == "answer_delta" ? "answer" : "reasoning"
+      messages[index][field] = (messages[index][field] as? String ?? "") + delta
     case "started":
       audio = "active"
       audioSince = Date()
@@ -397,7 +392,7 @@ struct Caption: Identifiable {
       while let shot = uploads.first {
         do {
           let image = try await store.uploadShot(shot)
-          guard let id = image["id"] as? String else { throw CueError("截图上传结果未确认。") }
+          guard let id = image["id"] as? String, !id.isEmpty, id == shot["request_id"] as? String else { throw CueError("截图上传结果未确认。") }
           if !selected.contains(id) { selected = Array((selected + [id]).suffix(8)) }
           previews = previews.filter { selected.contains($0.key) }
           if let url = image["image_url"] as? String, let picture = Self.image(dataURL: url) { previews[id] = picture }

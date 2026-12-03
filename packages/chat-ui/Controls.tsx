@@ -1,6 +1,6 @@
 import { Button, Spinner } from "@heroui/react";
 import { ArrowUp, Camera, Stop, Waveform, X } from "@phosphor-icons/react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 export function Tip({
   label,
@@ -180,5 +180,52 @@ export function ErrorNotice({
         <X />
       </Button>
     </div>
+  );
+}
+
+export function FollowupInput({
+  text,
+  setText,
+  ask,
+  collapse,
+}: {
+  text: string;
+  setText: (value: string) => void;
+  ask: () => void;
+  collapse?: () => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const desktop = !!collapse;
+  useEffect(() => {
+    if (!desktop || !ref.current) return;
+    const el = ref.current;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 120) + "px";
+  }, [text, desktop]);
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      aria-label="追问或补充"
+      placeholder="追问或补充…"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onPointerDown={desktop ? () => void window.cue.focus?.(true) : undefined}
+      onBlur={desktop ? () => void window.cue.focus?.(false) : undefined}
+      onKeyDown={(e) => {
+        if (collapse && e.key === "Escape") {
+          collapse();
+          e.currentTarget.blur();
+        }
+        if (
+          e.key === "Enter" &&
+          (e.metaKey || e.ctrlKey) &&
+          !e.nativeEvent.isComposing
+        ) {
+          e.preventDefault();
+          ask();
+        }
+      }}
+    />
   );
 }

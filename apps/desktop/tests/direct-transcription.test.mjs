@@ -557,3 +557,36 @@ test("PCM packet splits preserve upstream bytes and exactly the same 20 ms VAD f
     );
   }
 });
+
+test("publishing new speech does not rescan every unconfirmed snapshot", async (t) => {
+  for (const n of [1, 8, 64]) {
+    const f = fixture(t),
+      [s] = await f.start();
+    f.setAck(false);
+    const pending = f.direct.outbox;
+    const values = pending.values.bind(pending);
+    let visited = 0;
+    pending.values = function* () {
+      for (const row of values()) {
+        visited++;
+        yield row;
+      }
+    };
+    for (let i = 0; i < n; i++) {
+      f.pcm();
+      f.direct.commit(f.channel());
+      s.committed(String(i));
+      s.final(String(i), "part " + i);
+    }
+    assert.equal(pending.size, n);
+    assert.equal(visited, 0);
+    const finals = () =>
+      f.sent.filter((e) => e.type === "utterance" && e.status === "final");
+    assert.equal(finals().length, n);
+    f.advance(6000);
+    assert.equal(finals().length, 2 * n);
+    for (const { id, revision } of finals())
+      f.direct.handle({ type: "utterance_saved", id, revision });
+    assert.equal(pending.size, 0);
+  }
+});

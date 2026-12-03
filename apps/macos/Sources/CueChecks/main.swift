@@ -26,9 +26,9 @@ let address = try ServerAddress("https://cue.siyidu.com")
 let socket = address.socket()
 check(socket.scheme == "wss" && socket.query == nil, "websocket credentials never in URL")
 check(socket.path == "/capture/socket", "capture uses one fixed socket endpoint")
-// Exhaust every sequence of four frame sizes at four mailbox capacities.
+// Exhaust every sequence of four frame sizes at eight mailbox capacities, including sub-sample limits.
 func pcmQueueProperties() -> Bool {
-  for capacity in [2, 4, 8, 16] {
+  for capacity in [-1, 0, 1, 2, 3, 4, 8, 16] {
     for trace in 0..<256 {
       var queue = PCMQueue(capacity: capacity)
       var frames: [Data] = []
@@ -38,7 +38,8 @@ func pcmQueueProperties() -> Bool {
         let data = Data((0..<length).map { UInt8(position * 32 + $0) })
         queue.append(data)
         submitted += length
-        if !data.isEmpty { frames.append(Data(data.suffix(capacity))) }
+        let limit = max(0, capacity) / 2 * 2
+        if !data.isEmpty && limit > 0 { frames.append(Data(data.suffix(limit))) }
       }
       // Retained audio is the longest suffix of complete (size-limited) frames that fits.
       var kept: [Data] = []
@@ -59,7 +60,7 @@ func pcmQueueProperties() -> Bool {
   }
   return true
 }
-check(pcmQueueProperties(), "PCM order, bounded capacity, byte accounting and drain across 1,024 traces")
+check(pcmQueueProperties(), "PCM order, bounded capacity, byte accounting and drain across 2,048 traces")
 check(
   (try? SiteCredentials(#"{"site":"a","device":"b"}"#)) != nil,
   "Sites credentials decode without an API key")

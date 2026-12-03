@@ -56,7 +56,7 @@ export default defineConfig(({ mode }) => ({
         ),
       },
       // Fixed grammars instead of shiki's on-demand imports; see src/shiki.ts.
-      { find: /^shiki$/, replacement: path.resolve("src/shiki.ts") },
+      { find: /^shiki$/, replacement: path.resolve(mode === "web" ? "src/shiki-web.ts" : "src/shiki.ts") },
     ],
   },
   build:

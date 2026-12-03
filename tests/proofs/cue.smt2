@@ -109,3 +109,117 @@
             (and (not (= owner generation)) (not (= rowsNext rows)))))
 (check-sat)
 (pop)
+
+; SQLite evaluates the named replacement and its quota predicates in the
+; same statement. T and C describe the catalog excluding the target name.
+(declare-const otherCount Int)
+(declare-const otherChars Int)
+(declare-const oldChars Int)
+(declare-const addedChars Int)
+(declare-const existed Bool)
+(declare-const matchesRevision Bool)
+(define-fun materialOK ((n Int) (chars Int)) Bool
+  (and (<= 0 n 20) (<= 0 chars 300000)))
+(define-fun beforeCount () Int (+ otherCount (ite existed 1 0)))
+(define-fun admitMaterial () Bool
+  (and matchesRevision (< otherCount 20) (<= (+ otherChars addedChars) 300000)))
+(push)
+(assert (not (materialOK 0 0)))
+(check-sat)
+(pop)
+(push)
+(assert (and (>= otherCount 0) (>= otherChars 0) (>= oldChars 0) (>= addedChars 0)
+             (materialOK beforeCount (+ otherChars oldChars))))
+(assert (not (materialOK (ite admitMaterial (+ otherCount 1) beforeCount)
+                         (+ otherChars (ite admitMaterial addedChars oldChars)))))
+(check-sat)
+(pop)
+
+; Each atomic answer write chooses max(wall clock, previous maximum + 1).
+; Poll readers advance only to a value already returned by the database.
+(declare-const wall Int)
+(declare-const largest Int)
+(declare-const after Int)
+(define-fun stamped () Int (ite (> wall largest) wall (+ largest 1)))
+(push)
+(assert (and (>= largest 0) (<= after largest)))
+(assert (or (<= stamped after) (< stamped wall)))
+(check-sat)
+(pop)
+
+; A final JSON result has an identical skeleton with empty base64 strings.
+; Standard base64 symbols never need JSON escaping. They are one byte per
+; symbol; four symbols encode each complete or partial group of three bytes.
+(declare-const payloadBytes Int)
+(declare-const skeletonBytes Int)
+(declare-const groups Int)
+(declare-const remainder Int)
+(define-fun padded () Int (* 4 (div (+ payloadBytes 2) 3)))
+(push)
+(assert (and (>= groups 0) (<= 0 remainder 2) (>= skeletonBytes 0)
+             (= payloadBytes (+ (* 3 groups) remainder))))
+(assert (not (= (+ skeletonBytes padded)
+                (+ skeletonBytes (* 4 groups) (ite (= remainder 0) 0 4)))))
+(check-sat)
+(pop)
+
+; In a stable pending list, with N >= 8, polling starts at the previous
+; start plus 8 and reads eight consecutive positions modulo N. Any position
+; at distance d (< N) is polled in batch floor(d/8).
+(declare-const n Int)
+(declare-const start Int)
+(declare-const d Int)
+(define-fun wrap ((x Int)) Int (ite (>= x n) (- x n) x))
+(push)
+(assert (and (>= n 8) (<= 0 start) (< start n) (<= 0 d) (< d n)))
+(assert (not (= (wrap (+ start d))
+                (wrap (+ start (* 8 (div d 8)) (mod d 8))))))
+(check-sat)
+(pop)
+
+; A delayed media completion mutates the active session only while its
+; epoch still matches. Epochs advance on cancellation, stop and disconnect.
+(declare-const capturedEpoch Int)
+(declare-const activeEpoch Int)
+(declare-const currentMedia Int)
+(declare-const completedMedia Int)
+(push)
+(assert (> activeEpoch capturedEpoch))
+(assert (not (= (ite (= activeEpoch capturedEpoch) completedMedia currentMedia)
+                currentMedia)))
+(check-sat)
+(pop)
+
+; PCM FIFO transfer: when outgoing is empty, reverse the n incoming frames
+; into outgoing and pop from its last index. k is any number already popped.
+(declare-const frames (Array Int Int))
+(declare-const alreadyPopped Int)
+(define-fun reversedFrame ((i Int)) Int (select frames (- n 1 i)))
+(push)
+(assert (and (> n 0) (<= 0 alreadyPopped) (< alreadyPopped n)))
+(assert (not (= (reversedFrame (- n 1 alreadyPopped)) (select frames alreadyPopped))))
+(check-sat)
+(pop)
+
+; Using the incoming length as potential, transferring n frames can be
+; charged to the n earlier appends. A pop costs one plus that transfer.
+(push)
+(assert (> n 0))
+(assert (> (+ (+ n 1) (- 0 n)) 1))
+(check-sat)
+(pop)
+
+; Competing historical reads start together only if their combined upper
+; bounds fit the remaining budget. Bounds cover decoded replay cost even
+; when the stored JSON has escaped Unicode or contains image URLs.
+(declare-const budgetUsed Int)
+(declare-const reserved Int)
+(declare-const otherCost Int)
+(declare-const nextBound Int)
+(declare-const nextCost Int)
+(push)
+(assert (and (<= 0 otherCost reserved) (<= 0 nextCost nextBound)
+             (>= budgetUsed 0) (<= (+ budgetUsed reserved nextBound) 180000)))
+(assert (> (+ budgetUsed otherCost nextCost) 180000))
+(check-sat)
+(pop)

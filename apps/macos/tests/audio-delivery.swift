@@ -332,6 +332,19 @@ final class SyntheticPCM: @unchecked Sendable {
     uploadEnds.removeFirst().resume(returning: ["id": "after-question"])
     try await wait { model.uploading == 0 }
     try await wait { socket.sent.contains { $0["type"] as? String == "remote_state" && $0["version"] as? Int == 3 } }
+    for wrong in ["unrelated", ""] {
+      command("check-id-" + String(wrong.count), "shot")
+      try await wait { !uploadEnds.isEmpty }
+      uploadEnds.removeFirst().resume(returning: ["id": wrong])
+      try await wait { !model.uploadError.isEmpty }
+      require(model.uploading == 1 && !model.selected.contains(wrong), "mismatched receipt retains original")
+      model.retryUploads()
+      try await wait { !uploadEnds.isEmpty }
+      let expected = "check-id-" + String(wrong.count)
+      uploadEnds.removeFirst().resume(returning: ["id": expected])
+      try await wait { model.uploading == 0 }
+      require(model.selected.contains(expected), "only retry with matching ID releases original")
+    }
     await store.disconnect()
   }
 

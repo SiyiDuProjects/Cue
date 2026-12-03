@@ -27,7 +27,7 @@ export class UploadQueue {
     while (this.items.length) {
       try {
         const image = await this.upload(this.items[0]);
-        if (!image?.id) throw Error("截图上传结果未确认。");
+        if (!image?.id || image.id !== this.items[0].request_id) throw Error("截图上传结果未确认。");
         this.saved(image);
         this.items.shift();
         this.notify();

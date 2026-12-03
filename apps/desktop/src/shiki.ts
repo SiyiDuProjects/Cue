@@ -22,31 +22,35 @@ import yaml from "@shikijs/langs/yaml";
 import githubDark from "@shikijs/themes/github-dark";
 import githubLight from "@shikijs/themes/github-light";
 
-const highlighter = createHighlighterCoreSync({
-  engine: createJavaScriptRegexEngine(),
-  themes: [githubLight, githubDark],
-  langs: [
-    c,
-    cpp,
-    csharp,
-    go,
-    java,
-    javascript,
-    json,
-    kotlin,
-    python,
-    rust,
-    shellscript,
-    sql,
-    swift,
-    typescript,
-    yaml,
-  ],
-});
-const languages = new Set(highlighter.getLoadedLanguages());
+const create = () =>
+  createHighlighterCoreSync({
+    engine: createJavaScriptRegexEngine(),
+    themes: [githubLight, githubDark],
+    langs: [
+      c,
+      cpp,
+      csharp,
+      go,
+      java,
+      javascript,
+      json,
+      kotlin,
+      python,
+      rust,
+      shellscript,
+      sql,
+      swift,
+      typescript,
+      yaml,
+    ],
+  });
+let highlighter: ReturnType<typeof create>;
 
-type Options = Parameters<typeof highlighter.codeToHtml>[1];
+type Options = Parameters<ReturnType<typeof create>["codeToHtml"]>[1];
 export async function codeToHtml(code: string, options: Options) {
-  const lang = languages.has(options.lang as string) ? options.lang : "text";
+  highlighter ??= create();
+  const lang = highlighter.getLoadedLanguages().includes(options.lang as string)
+    ? options.lang
+    : "text";
   return highlighter.codeToHtml(code, { ...options, lang } as Options);
 }

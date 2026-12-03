@@ -52,23 +52,32 @@ public struct PCMQueue {
   public let capacity: Int
   private var bytes = 0
   private var droppedBytes = 0
-  private var frames: [Data] = []
-  public init(capacity: Int = 24_000) { self.capacity = capacity }
+  private var incoming: [Data] = []
+  private var outgoing: [Data] = []
+  public init(capacity: Int = 24_000) { self.capacity = max(0, capacity) }
   public mutating func append(_ data: Data) {
     guard !data.isEmpty else { return }
-    let frame = Data(data.suffix(capacity - capacity % 2))
+    let limit = capacity - capacity % 2
+    let frame = data.count <= limit ? data : Data(data.suffix(limit))
     droppedBytes += data.count - frame.count
-    while bytes + frame.count > capacity, !frames.isEmpty {
-      let removed = frames.removeFirst().count
+    guard !frame.isEmpty else { return }
+    while frame.count > capacity - bytes {
+      // Move each frame at most once before eviction; pop from the oldest end.
+      if outgoing.isEmpty {
+        swap(&outgoing, &incoming)
+        outgoing.reverse()
+      }
+      let removed = outgoing.removeLast().count
       bytes -= removed
       droppedBytes += removed
     }
-    frames.append(frame)
+    incoming.append(frame)
     bytes += frame.count
   }
   public mutating func drain() -> (frames: [Data], droppedBytes: Int) {
-    let result = (frames, droppedBytes)
-    frames = []
+    let result = (outgoing.isEmpty ? incoming : outgoing.reversed() + incoming, droppedBytes)
+    incoming = []
+    outgoing = []
     bytes = 0
     droppedBytes = 0
     return result
