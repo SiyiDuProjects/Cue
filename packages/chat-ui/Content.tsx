@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { type Event } from "./bridge";
-import { OneExchange, type Message } from "./Messages";
+import { appendAnswerDelta, OneExchange, type Message } from "./Messages";
 import "./styles.css";
 
 /**
@@ -23,20 +23,10 @@ export default function Content() {
         count.current = e.messages.length;
         setMessages(e.messages);
       }
-      if (e.type === "answer_delta")
-        setMessages((ms) =>
-          ms.map((m) =>
-            m.id === e.id ? { ...m, answer: m.answer + e.delta } : m,
-          ),
-        );
-      if (e.type === "answer_reasoning")
-        setMessages((ms) =>
-          ms.map((m) =>
-            m.id === e.id
-              ? { ...m, reasoning: (m.reasoning ?? "") + e.delta }
-              : m,
-          ),
-        );
+      if (e.type === "answer_delta" || e.type === "answer_reasoning") {
+        const field = e.type === "answer_delta" ? "answer" : "reasoning";
+        setMessages((ms) => appendAnswerDelta(ms, e.id, field, e.delta));
+      }
     };
     window.addEventListener("cue:event", listener);
     // Events sent before this listener existed were dropped; ask for them.

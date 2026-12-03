@@ -257,3 +257,29 @@ test("audio source discovery never changes window capture settings", async () =>
   assert.equal((await service.getAudioCaptureSource()).id, "screen:primary");
   assert.deepEqual(window.changes, []);
 });
+
+test("primary display and manual source selection are independent of enumeration order", async () => {
+  const { state, service } = fixture();
+  const originals = state.sources.slice();
+  for (const a of originals)
+    for (const b of originals.filter((s) => s !== a)) {
+      state.sources = [a, b, originals.find((s) => s !== a && s !== b)];
+      // A fresh service starts with the default selection for each permutation.
+      const fresh = createScreenCaptureService(
+        {
+          getSources: async ({ types }) =>
+            state.sources.filter((s) => types.some((t) => s.id.startsWith(t))),
+        },
+        { getPrimaryDisplay: () => ({ id: 1 }) },
+      );
+      assert.equal((await fresh.captureSnapshot()).source_id, "screen:primary");
+      for (const s of state.sources) {
+        await service.selectSource(s.id);
+        assert.equal((await service.captureSnapshot()).source_id, s.id);
+        assert.equal(
+          (await service.getAudioCaptureSource()).id,
+          "screen:primary",
+        );
+      }
+    }
+});

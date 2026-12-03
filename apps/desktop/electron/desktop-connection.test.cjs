@@ -86,3 +86,34 @@ test("rejects insecure remote URLs and missing tokens", () => {
   assert.throws(() => validateConnection({ apiBaseUrl: "https://example.test" }));
   assert.equal(validateConnection({ apiBaseUrl: "http://127.0.0.1:8000", accessToken: "fixture" }).apiBaseUrl, "http://127.0.0.1:8000");
 });
+
+test("migration reaches the same saved login after any number of earlier encryption failures", async t => {
+  for (const failures of [0, 1, 2, 3]) {
+    for (const repeat of [1, 3]) {
+      const { directory, storage } = fixture(t);
+      await saveConnection(directory, storage, {
+        apiBaseUrl: "https://interview.siyidu.com", accessToken: "synthetic-login",
+      });
+      const file = path.join(directory, "connection.bin");
+      const original = fs.readFileSync(file);
+      const encrypt = storage.encryptStringAsync;
+      let writes = 0;
+      storage.encryptStringAsync = async value => {
+        if (++writes <= failures) throw Error("temporary failure");
+        return encrypt(value);
+      };
+      for (let i = 0; i < failures; i++) {
+        const env = {};
+        await assert.rejects(loadConnection(directory, storage, env));
+        assert.deepEqual(env, {});
+        assert.deepEqual(fs.readFileSync(file), original);
+      }
+      for (let i = 0; i < repeat; i++) {
+        const env = {};
+        await loadConnection(directory, storage, env);
+        assert.deepEqual(env, { CUE_API_BASE_URL: "https://cue.siyidu.com", CUE_ACCESS_TOKEN: "synthetic-login" });
+      }
+      assert.equal(writes, failures + 1);
+    }
+  }
+});

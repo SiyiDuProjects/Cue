@@ -26,25 +26,40 @@ let address = try ServerAddress("https://cue.siyidu.com")
 let socket = address.socket()
 check(socket.scheme == "wss" && socket.query == nil, "websocket credentials never in URL")
 check(socket.path == "/capture/socket", "capture uses one fixed socket endpoint")
-var queue = PCMQueue(capacity: 8)
-queue.append(Data([1, 2, 3, 4]))
-queue.append(Data([5, 6, 7, 8]))
-queue.append(Data([9, 10, 11, 12]))
-check(queue.bytes == 8 && queue.takeGap(), "bounded queue reports audio gap")
-check(
-  queue.pop() == Data([5, 6, 7, 8]) && queue.pop() == Data([9, 10, 11, 12]),
-  "drops oldest frames and preserves tail order")
-queue.append(Data(repeating: 1, count: 12))
-queue.append(Data(repeating: 2, count: 4))
-check(queue.takeDroppedBytes() == 12, "gap diagnostic counts oversized and evicted PCM bytes")
-check(queue.takeDroppedBytes() == 0 && !queue.dropped, "gap diagnostic is consumed once")
-var state = CaptureState()
-state.merge(["id": "t", "speaker": "candidate", "text": "old", "revision": 1])
-state.merge(["id": "t", "speaker": "candidate", "text": "corrected", "revision": 2])
-state.merge(["id": "t", "speaker": "candidate", "text": "stale", "revision": 1])
-check(
-  state.transcripts.count == 1 && state.transcripts[0]["text"] as? String == "corrected",
-  "stale snapshot cannot replace newer transcript revision")
+// Exhaust every sequence of four frame sizes at four mailbox capacities.
+func pcmQueueProperties() -> Bool {
+  for capacity in [2, 4, 8, 16] {
+    for trace in 0..<256 {
+      var queue = PCMQueue(capacity: capacity)
+      var frames: [Data] = []
+      var submitted = 0
+      for position in 0..<4 {
+        let length = [0, 2, 6, 18][(trace >> (2 * position)) & 3]
+        let data = Data((0..<length).map { UInt8(position * 32 + $0) })
+        queue.append(data)
+        submitted += length
+        if !data.isEmpty { frames.append(Data(data.suffix(capacity))) }
+      }
+      // Retained audio is the longest suffix of complete (size-limited) frames that fits.
+      var kept: [Data] = []
+      var bytes = 0
+      for frame in frames.reversed() {
+        if bytes + frame.count > capacity { break }
+        bytes += frame.count
+        kept.insert(frame, at: 0)
+      }
+      let batch = queue.drain()
+      guard batch.frames == kept && batch.droppedBytes == submitted - bytes else {
+        print("PCM order or accounting, capacity \(capacity), trace \(trace)")
+        return false
+      }
+      let empty = queue.drain()
+      guard empty.frames.isEmpty && empty.droppedBytes == 0 else { return false }
+    }
+  }
+  return true
+}
+check(pcmQueueProperties(), "PCM order, bounded capacity, byte accounting and drain across 1,024 traces")
 check(
   (try? SiteCredentials(#"{"site":"a","device":"b"}"#)) != nil,
   "Sites credentials decode without an API key")

@@ -17,3 +17,43 @@ test('failed upload retains the original and stable id, blocks answer, retries e
  q.add(original);await assert.rejects(q.wait(),/原图已保留/);assert.equal(q.items[0],original);
  await tick();assert.equal(seen.length,1);fail=false;q.retry();await q.wait();assert.equal(seen[1],original);assert.equal(q.items.length,0);
 });
+
+test("an arrival or explicit retry on any drain microtask preserves FIFO progress", async () => {
+  for (const failFirst of [false, true])
+    for (let gap = 0; gap <= 4; gap++) {
+      let release;
+      const first = new Promise((resolve) => {
+        release = resolve;
+      });
+      const saved = [],
+        attempts = [];
+      const q = new UploadQueue(
+        async (shot) => {
+          attempts.push(shot.id);
+          if (attempts.length === 1) {
+            await first;
+            if (failFirst) throw Error("offline");
+          }
+          return { id: shot.id };
+        },
+        (image) => saved.push(image.id),
+        () => {},
+      );
+      q.add({ id: "one" });
+      release();
+      for (let i = 0; i < gap; i++) await Promise.resolve();
+      q.add({ id: "two" });
+      if (failFirst) {
+        for (let i = 0; i < 8 && !q.error; i++) await Promise.resolve();
+        assert.match(q.error, /offline/);
+        q.retry();
+      }
+      await q.wait();
+      assert.deepEqual(
+        saved,
+        ["one", "two"],
+        JSON.stringify({ failFirst, gap }),
+      );
+      assert.deepEqual(attempts, failFirst ? ["one", "one", "two"] : saved);
+    }
+});

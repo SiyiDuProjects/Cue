@@ -433,3 +433,127 @@ test("an automatic commit rejected just before a click is reported once", async 
   await f.direct.control({ type: "ask", id: "next-question" });
   assert.equal(f.sent.at(-1).id, "next-question");
 });
+
+test("a shared two-stream stop boundary survives every ordered commit/final/save interleaving", async (t) => {
+  // Choose 3 of 6 slots for the interviewer. Each stream independently emits
+  // commit, final, then save. Cancel in every gap, or let the answer finish.
+  for (let mask = 0; mask < 64; mask++) {
+    const lanes = Array.from({ length: 6 }, (_, i) => (mask >> i) & 1);
+    if (lanes.filter(Boolean).length !== 3) continue;
+    for (let cancelAt = 0; cancelAt <= 6; cancelAt++) {
+      const f = fixture(t);
+      const sockets = await f.start();
+      const channels = [f.channel(), f.channel("candidate")];
+      f.setAck(false);
+      f.pcm();
+      f.pcm("candidate");
+      f.direct.stop();
+      const id = "q";
+      const result = f.direct.control({ type: "ask", id });
+      const settled =
+        cancelAt < 6
+          ? assert.rejects(
+              result,
+              (e) => e.name === "AbortError" || /取消/.test(e.message),
+            )
+          : result;
+      const steps = [0, 0];
+      const trace = JSON.stringify({ lanes, cancelAt });
+      for (const [index, lane] of lanes.entries()) {
+        if (index === cancelAt) await f.direct.control({ type: "cancel", id });
+        const socket = sockets[lane],
+          item = "item-" + lane;
+        switch (steps[lane]++) {
+          case 0:
+            socket.committed(item);
+            break;
+          case 1:
+            socket.final(item);
+            break;
+          case 2: {
+            const saved = f.sent.findLast(
+              (e) => e.type === "utterance" && e.role === channels[lane].role,
+            );
+            f.direct.handle({
+              type: "utterance_saved",
+              id: saved.id,
+              revision: saved.revision - 1,
+            });
+            await settle();
+            assert.equal(
+              f.sent.some((e) => e.type === "ask"),
+              false,
+              trace,
+            );
+            f.direct.handle({
+              type: "utterance_saved",
+              id: saved.id,
+              revision: saved.revision,
+            });
+            break;
+          }
+        }
+        await settle();
+        if (index < 5)
+          assert.equal(
+            f.sent.some((e) => e.type === "ask"),
+            false,
+            trace,
+          );
+      }
+      await settled;
+      assert.equal(f.direct.outbox.size, 0, trace);
+      assert(
+        f.events.some((e) => e.type === "transcription_tail" && !e.detail),
+        trace,
+      );
+      const asks = f.sent.filter((e) => e.type === "ask");
+      assert.equal(asks.length, cancelAt < 6 ? 0 : 1, trace);
+      if (asks.length)
+        assert.deepEqual(
+          asks[0].cut,
+          Object.fromEntries(channels.map((c) => [c.id, 1])),
+          trace,
+        );
+    }
+  }
+});
+
+test("PCM packet splits preserve upstream bytes and exactly the same 20 ms VAD frames", async (t) => {
+  const samples = Int16Array.from(
+    { length: 961 },
+    (_, i) => ((i * 7919) % 65536) - 32768,
+  );
+  const expected = Array.from({ length: 320 }, (_, i) =>
+    Math.round((samples[3 * i] + samples[3 * i + 1] + samples[3 * i + 2]) / 3),
+  );
+  const f = fixture(t);
+  await f.start();
+  const channel = f.channel();
+  let vad = [];
+  channel.vad.voice = (frame) => {
+    vad.push(...frame);
+    return false;
+  };
+  for (let cut = 1; cut < samples.length; cut++) {
+    channel.remainder = [];
+    channel.elapsed = channel.bytes = 0;
+    channel.ws.sent.length = 0;
+    vad = [];
+    for (const part of [samples.slice(0, cut), samples.slice(cut)]) {
+      f.direct.pcm("interviewer", part.buffer);
+      // The native host can reuse its source buffer after returning.
+      part.fill(0);
+    }
+    const wire = Buffer.concat(
+      channel.ws.sent.map((e) => Buffer.from(e.audio, "base64")),
+    );
+    assert.deepEqual(wire, Buffer.from(samples.buffer), "PCM at split " + cut);
+    assert.deepEqual(vad, expected, "VAD at split " + cut);
+    assert.deepEqual(
+      [...channel.remainder],
+      [samples[960]],
+      "remainder at split " + cut,
+    );
+  }
+});

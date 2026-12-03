@@ -145,12 +145,8 @@ function createScreenCaptureService(
   async function getAudioCaptureSource() {
     // System loopback is independent of the user-selected screenshot window.
     const sources = await getSources({ width: 0, height: 0 }, ["screen"]);
-    const primaryId = String(screen.getPrimaryDisplay().id);
-    const source = sources.find(
-      (candidate) => String(candidate.display_id) === primaryId,
-    );
-    if (source) return source;
-    if (sources.length === 1) return sources[0];
+    const primary = primaryScreen(sources);
+    if (primary) return primary;
     throw new Error("无法确定系统音频采集使用的显示器，请检查系统屏幕权限。");
   }
 

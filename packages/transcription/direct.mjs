@@ -516,7 +516,13 @@ export class DirectTranscription {
       }),
     );
     c.bytes += bytes.length;
-    const samples = c.remainder.concat(Array.from(new Int16Array(buffer)));
+    let samples = new Int16Array(buffer);
+    if (c.remainder.length) {
+      const joined = new Int16Array(c.remainder.length + samples.length);
+      joined.set(c.remainder);
+      joined.set(samples, c.remainder.length);
+      samples = joined;
+    }
     let offset = 0;
     for (; offset + 480 <= samples.length; offset += 480) {
       const frame = new Int16Array(160);
@@ -799,11 +805,15 @@ export class DirectTranscription {
   }
 }
 function encodePCM(bytes) {
+  if (bytes.toBase64) return bytes.toBase64();
   let raw = "";
   for (let i = 0; i < bytes.length; i += 8192)
     raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(raw);
 }
 export function decodePCM(base64) {
-  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer;
+  const decoded = atob(base64);
+  const bytes = new Uint8Array(decoded.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i);
+  return bytes.buffer;
 }

@@ -47,35 +47,11 @@ public struct SiteCredentials {
   }
 }
 
-public struct CaptureState {
-  public var screens: [JSON] = []
-  public var transcripts: [JSON] = []
-  public var conversationID = ""
-  public var active = false
-  public var stopping = false
-  public init() {}
-  public mutating func merge(_ turn: JSON) {
-    guard let id = turn["id"] as? String ?? turn["turn_id"] as? String else { return }
-    var value = turn
-    value["turn_id"] = id
-    if let index = transcripts.firstIndex(where: { $0["turn_id"] as? String == id }) {
-      guard (value["revision"] as? Int ?? 0) >= (transcripts[index]["revision"] as? Int ?? 0) else {
-        return
-      }
-      transcripts[index] = value
-    } else {
-      transcripts.append(value)
-    }
-    transcripts.sort { ($0["created"] as? Double ?? 0) < ($1["created"] as? Double ?? 0) }
-  }
-}
-
 /// Exactly half a second of mono 24 kHz, 16-bit PCM. Overflow drops oldest frames.
 public struct PCMQueue {
   public let capacity: Int
-  public private(set) var bytes = 0
-  public private(set) var droppedBytes = 0
-  public var dropped: Bool { droppedBytes > 0 }
+  private var bytes = 0
+  private var droppedBytes = 0
   private var frames: [Data] = []
   public init(capacity: Int = 24_000) { self.capacity = capacity }
   public mutating func append(_ data: Data) {
@@ -90,18 +66,11 @@ public struct PCMQueue {
     frames.append(frame)
     bytes += frame.count
   }
-  public mutating func pop() -> Data? {
-    guard !frames.isEmpty else { return nil }
-    let frame = frames.removeFirst()
-    bytes -= frame.count
-    return frame
-  }
-  public mutating func takeGap() -> Bool {
-    takeDroppedBytes() > 0
-  }
-  public mutating func takeDroppedBytes() -> Int {
-    let value = droppedBytes
+  public mutating func drain() -> (frames: [Data], droppedBytes: Int) {
+    let result = (frames, droppedBytes)
+    frames = []
+    bytes = 0
     droppedBytes = 0
-    return value
+    return result
   }
 }

@@ -20,6 +20,7 @@ export class UploadQueue {
     if (this.running || this.error || !this.items.length) return;
     this.running = this.drain().finally(() => {
       this.running = null;
+      this.start();
     });
   }
   async drain() {

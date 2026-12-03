@@ -1,6 +1,7 @@
 import React, {
   Children,
   isValidElement,
+  memo,
   useEffect,
   useRef,
   useState,
@@ -31,9 +32,19 @@ export type Message = {
   reasoning?: string;
 };
 export const busy = (m: Message) => ["preparing", "running"].includes(m.status);
-export const isMac = /Mac/i.test(navigator.userAgent);
+const isMac = /Mac/i.test(navigator.userAgent);
 export const shortcut = isMac ? "⌘ ↩" : "Ctrl ↩";
-export function imageCount(m: Message) {
+export function appendAnswerDelta(
+  messages: Message[],
+  id: string,
+  field: "answer" | "reasoning",
+  delta: string,
+) {
+  return messages.map((m) =>
+    m.id === id ? { ...m, [field]: (m[field] ?? "") + delta } : m,
+  );
+}
+function imageCount(m: Message) {
   try {
     return JSON.parse(m.context || "{}").images?.length || 0;
   } catch {
@@ -139,51 +150,48 @@ function Reasoning({ m }: { m: Message }) {
   );
 }
 
-export function MessageList({ messages }: { messages: Message[] }) {
+const Exchange = memo(function Exchange({ m }: { m: Message }) {
+  const images = imageCount(m);
   return (
-    <>
-      {messages.map((m) => (
-        <article className="exchange" key={m.id}>
-          <div className="user-message">
-            <p>{m.text || "回答当前问题"}</p>
-            {imageCount(m) > 0 && (
-              <span className="attachment-note">
-                <Images />
-                {imageCount(m)} 张截图
-              </span>
-            )}
+    <article className="exchange">
+      <div className="user-message">
+        <p>{m.text || "回答当前问题"}</p>
+        {images > 0 && (
+          <span className="attachment-note">
+            <Images />
+            {images} 张截图
+          </span>
+        )}
+      </div>
+      <div className="assistant-message">
+        <Reasoning m={m} />
+        {m.answer && (
+          <div className="markdown">
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[rehypeKatex]}
+              components={markdown}
+            >
+              {m.answer}
+            </ReactMarkdown>
           </div>
-          <div className="assistant-message">
-            <Reasoning m={m} />
-            {m.answer && (
-              <div className="markdown">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm, remarkMath]}
-                  rehypePlugins={[rehypeKatex]}
-                  components={markdown}
-                >
-                  {m.answer}
-                </ReactMarkdown>
-              </div>
-            )}
-            {busy(m) && (
-              <div className="thinking" role="status">
-                <Spinner size="sm" color="current" />
-                {m.answer ? "正在回答" : "正在思考…"}
-              </div>
-            )}
-            {m.detail && <p className="detail">{m.detail}</p>}
-            {m.answer && !busy(m) && (
-              <div className="message-actions">
-                <CopyButton text={m.answer} label="复制" className="copy" />
-              </div>
-            )}
+        )}
+        {busy(m) && (
+          <div className="thinking" role="status">
+            <Spinner size="sm" color="current" />
+            {m.answer ? "正在回答" : "正在思考…"}
           </div>
-        </article>
-      ))}
-    </>
+        )}
+        {m.detail && <p className="detail">{m.detail}</p>}
+        {m.answer && !busy(m) && (
+          <div className="message-actions">
+            <CopyButton text={m.answer} label="复制" className="copy" />
+          </div>
+        )}
+      </div>
+    </article>
   );
-}
+});
 
 /**
  * The answer card on both platforms: one exchange at a time, the newest
@@ -214,7 +222,7 @@ export function OneExchange({
   };
   return (
     <>
-      <MessageList messages={[messages[index]]} />
+      <Exchange key={messages[index].id} m={messages[index]} />
       {messages.length > 1 && (
         <nav className="pager" aria-label="切换回答">
           <Button

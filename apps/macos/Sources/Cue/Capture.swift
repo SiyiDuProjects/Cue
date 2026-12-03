@@ -106,9 +106,8 @@ final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     lock.lock()
     defer { lock.unlock() }
     return ["interviewer", "candidate"].map { role in
-      var frames: [Data] = []
-      while let frame = boxes[role]?.pop() { frames.append(frame) }
-      return (role, frames, boxes[role]?.takeDroppedBytes() ?? 0)
+      let batch = boxes[role]!.drain()
+      return (role, batch.frames, batch.droppedBytes)
     }
   }
   func error() -> String? {

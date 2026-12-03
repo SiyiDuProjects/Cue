@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, Dropdown, Spinner } from "@heroui/react";
 import {
-  ArrowUp,
-  Camera,
-  Check,
-  DotsThree,
-  Stop,
-  Waveform,
-  X,
-} from "@phosphor-icons/react";
+  AnswerButton,
+  ConnectionStatus,
+  ErrorNotice,
+  RecordButton,
+  ShotButton,
+} from "./Controls";
+import { useEffect, useRef, useState } from "react";
+import { Button, Dropdown, Spinner } from "@heroui/react";
+import { Check, DotsThree, X } from "@phosphor-icons/react";
 import { OneExchange, shortcut, type Message } from "./Messages";
 import { CaptionStrip, joinCaptions } from "./Captions";
 import "./styles.css";
@@ -54,13 +53,7 @@ const EFFORTS = [
   ["high", "深入"],
   ["xhigh", "最深入"],
 ];
-const clock = (ms: number) => {
-  const s = Math.max(0, Math.floor(ms / 1000)),
-    pad = (n: number) => String(n).padStart(2, "0");
-  return s >= 3600
-    ? `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`
-    : `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
-};
+
 // Answers save every 2 seconds while generating; one that stops saving for
 // 20 seconds lost its connection. Polling never writes, so the page decides.
 const stalled = (a: Answer, now: number) =>
@@ -88,11 +81,6 @@ async function api(
   if (!r.ok) throw Error(value.detail || "请登录后重试。");
   return value;
 }
-const Tip = ({ label, children }: { label: string; children: ReactNode }) => (
-  <span className="tip" title={label}>
-    {children}
-  </span>
-);
 
 export default function Web() {
   const [view, setView] = useState<View | null>(null),
@@ -104,8 +92,7 @@ export default function Web() {
     >({}),
     [error, setError] = useState(""),
     [text, setText] = useState(stored("cue.draft")),
-    [effort, setEffort] = useState(stored("cue.effort")),
-    [, tick] = useState(0);
+    [effort, setEffort] = useState(stored("cue.effort"));
   const after = useRef(0),
     waiting = useRef(pending),
     submitting = useRef<Promise<Receipt> | null>(null),
@@ -285,10 +272,6 @@ export default function Web() {
     };
   }, [active]);
   useEffect(() => {
-    const id = window.setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(id);
-  }, []);
-  useEffect(() => {
     try {
       localStorage.setItem("cue.draft", text);
       localStorage.setItem("cue.effort", effort);
@@ -329,89 +312,35 @@ export default function Web() {
     await send("ask", { text: text.trim(), ...(effort ? { effort } : {}) });
   }
 
+  const answerButton = {
+    generating,
+    disabled: !usable || asking || audioBusy,
+    onAsk: ask,
+    onCancel: () => void send("cancel"),
+  };
   return (
     <div className="overlay web">
       <header className="bar glass">
-        <span
-          className={"status-dot " + (usable ? "online" : "")}
-          title={status}
-          aria-hidden="true"
+        <ConnectionStatus online={usable} status={status} />
+        <RecordButton
+          phase={audio}
+          since={d?.since ?? 0}
+          disabled={
+            !usable || types.includes("start") || types.includes("stop")
+          }
+          onPress={() => void send(audio === "active" ? "stop" : "start")}
         />
-        <span className="connection sr-only" role="status">
-          {status}
-        </span>
-        <Tip label={audio === "active" ? "停止转录" : "开始转录"}>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="record-button"
-            isDisabled={
-              !usable ||
-              audioBusy ||
-              types.includes("start") ||
-              types.includes("stop")
-            }
-            onPress={() => void send(audio === "active" ? "stop" : "start")}
-          >
-            {audioBusy ? (
-              <>
-                <Spinner size="sm" color="current" />
-                {audio === "starting" ? "开启中" : "收尾中"}
-              </>
-            ) : audio === "active" ? (
-              <>
-                <span className="record-dot" aria-hidden="true" />
-                <span className="clock">{clock(Date.now() - d!.since)}</span>
-              </>
-            ) : (
-              <>
-                <Waveform />
-                转录
-              </>
-            )}
-          </Button>
-        </Tip>
-        <Tip label="截图并同步；Cue 回答附最近 8 张">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="shot-button"
-            aria-label="截图"
-            isDisabled={!usable}
-            onPress={() => void send("shot")}
-          >
-            {shooting ? <Spinner size="sm" color="current" /> : <Camera />}
-            {(view?.attachments.length ?? 0) > 0 && (
-              <span className="shot-count">{view!.attachments.length}</span>
-            )}
-          </Button>
-        </Tip>
-        {generating ? (
-          <Tip label="停止生成">
-            <Button
-              size="sm"
-              variant="secondary"
-              className="answer-button"
-              onPress={() => void send("cancel")}
-            >
-              <Stop weight="fill" />
-              停止
-            </Button>
-          </Tip>
-        ) : (
-          <Tip label={"回答当前问题（" + shortcut + "）"}>
-            <Button
-              size="sm"
-              variant="primary"
-              className="answer-button"
-              isDisabled={!usable || asking || audioBusy}
-              onPress={() => void ask()}
-            >
-              <ArrowUp weight="bold" />
-              回答
-            </Button>
-          </Tip>
-        )}
+        <ShotButton
+          label="截图并同步；Cue 回答附最近 8 张"
+          busy={shooting}
+          count={view?.attachments.length ?? 0}
+          disabled={!usable}
+          onPress={() => void send("shot")}
+        />
+        <AnswerButton
+          {...answerButton}
+          tip={"回答当前问题（" + shortcut + "）"}
+        />
         <span className="separator" aria-hidden="true" />
         <Dropdown>
           <Button isIconOnly size="sm" variant="ghost" aria-label="更多">
@@ -462,18 +391,7 @@ export default function Web() {
         </div>
       )}
       {(error || d?.error) && (
-        <div className="notice glass" role="alert">
-          <span>{error || d?.error}</span>
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            aria-label="关闭提示"
-            onPress={() => setError("")}
-          >
-            <X />
-          </Button>
-        </div>
+        <ErrorNotice message={error || d!.error} dismiss={() => setError("")} />
       )}
       {audio === "active" && <CaptionStrip text={caption} />}
       {view?.attachments.length === 8 && !d?.uploading && !d?.upload_error && (
@@ -598,30 +516,7 @@ export default function Web() {
                 }
               }}
             />
-            {generating ? (
-              <Button
-                isIconOnly
-                size="sm"
-                variant="secondary"
-                className="send-button"
-                aria-label="停止生成"
-                onPress={() => void send("cancel")}
-              >
-                <Stop weight="fill" />
-              </Button>
-            ) : (
-              <Button
-                isIconOnly
-                size="sm"
-                variant="primary"
-                className="send-button"
-                aria-label="回答"
-                isDisabled={!usable || asking || audioBusy}
-                onPress={() => void ask()}
-              >
-                <ArrowUp weight="bold" />
-              </Button>
-            )}
+            <AnswerButton {...answerButton} />
           </div>
         </div>
       </section>

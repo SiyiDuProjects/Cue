@@ -284,7 +284,3 @@ export function startLocalAudioCapture(
     },
   };
 }
-
-export function getCaptureLabel(speaker: Speaker): string {
-  return speaker === "candidate" ? "麦克风" : "系统音频";
-}

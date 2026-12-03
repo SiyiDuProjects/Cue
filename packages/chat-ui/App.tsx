@@ -1,43 +1,40 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, Spinner } from "@heroui/react";
+import {
+  AnswerButton,
+  ConnectionStatus,
+  ErrorNotice,
+  RecordButton,
+  ShotButton,
+  Tip,
+} from "./Controls";
+import { useEffect, useRef, useState } from "react";
+import { Button } from "@heroui/react";
 import {
   ArrowClockwise,
-  ArrowUp,
-  Camera,
   CaretDown,
   CaretUp,
   DeviceMobile,
   DotsThree,
-  Stop,
   Subtitles,
-  Waveform,
   X,
 } from "@phosphor-icons/react";
 import { type Event } from "./bridge";
-import { OneExchange, busy, shortcut, type Message } from "./Messages";
+import {
+  appendAnswerDelta,
+  OneExchange,
+  busy,
+  shortcut,
+  type Message,
+} from "./Messages";
 import { CAPTION_WINDOW, CaptionStrip, joinCaptions } from "./Captions";
 import "./styles.css";
 import { UploadQueue } from "./upload-queue.mjs";
 
-const clock = (ms: number) => {
-  const s = Math.max(0, Math.floor(ms / 1000)),
-    pad = (n: number) => String(n).padStart(2, "0");
-  return s >= 3600
-    ? `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`
-    : `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
-};
 /** The answers the next question sees; one still running always stays. */
 const lastHour = (ms: Message[]) =>
   ms.filter(
     (m: Message & { created?: number }) =>
       busy(m) || (m.created ?? Date.now()) >= Date.now() - 3600000,
   );
-/** Native tooltip: an in-page one would be clipped by the window edge. */
-const Tip = ({ label, children }: { label: string; children: ReactNode }) => (
-  <span className="tip" title={label}>
-    {children}
-  </span>
-);
 
 /**
  * Windows overlay: a control bar, then notices, interviewer captions and the
@@ -66,8 +63,7 @@ export default function App() {
     ),
     [captions, setCaptions] = useState<
       { item: string; text: string; at: number }[]
-    >([]),
-    [, tick] = useState(0);
+    >([]);
   // The Cue web page: whether it may control this computer, whether
   // it is open now, and whether the current recording was started from it.
   const [allowRemote, setAllowRemote] = useState(
@@ -248,30 +244,28 @@ export default function App() {
       setWorking(false);
     }
   }
+  function queueCapture(id: string, capture: () => Promise<unknown>) {
+    captureIDs.current.push(id);
+    const work = captureTail.current.then(capture).finally(() => {
+      captureIDs.current = captureIDs.current.filter(
+        (pending) => pending !== id,
+      );
+    });
+    captureTail.current = work.then(
+      () => {},
+      () => {},
+    );
+    return work;
+  }
   async function shot() {
     const id = crypto.randomUUID();
-    captureIDs.current.push(id);
-    const work = captureTail.current
-      .then(() => attempt(() => captureShot(id)))
-      .finally(() => {
-        captureIDs.current = captureIDs.current.filter(
-          (pending) => pending !== id,
-        );
-      });
-    captureTail.current = work.catch(() => {});
-    await work;
+    await queueCapture(id, () => attempt(() => captureShot(id)));
   }
-  function runRemote(value: Event) {
-    value = { ...value, receivedAt: Date.now() };
-    if (value.type !== "shot") return executeRemote(value);
-    captureIDs.current.push(value.id);
-    const work = captureTail.current
-      .then(() => executeRemote(value))
-      .finally(() => {
-        captureIDs.current = captureIDs.current.filter((id) => id !== value.id);
-      });
-    captureTail.current = work.catch(() => {});
-    return work;
+  function runRemote(command: Event) {
+    const value = { ...command, receivedAt: Date.now() };
+    return command.type === "shot"
+      ? queueCapture(command.id, () => executeRemote(value))
+      : executeRemote(value);
   }
   async function executeRemote(value: Event) {
     const { id, type, generation, expires } = value;
@@ -350,7 +344,8 @@ export default function App() {
       if (e.type === "history") {
         const recent = lastHour(e.messages);
         setMessages(recent);
-        if (recent.some((m) => m.id === current.current.pending)) setPending("");
+        if (recent.some((m) => m.id === current.current.pending))
+          setPending("");
       }
       if (e.type === "answer") {
         if (e.message.id === current.current.pending) {
@@ -368,20 +363,10 @@ export default function App() {
             : lastHour([...ms, e.message]),
         );
       }
-      if (e.type === "answer_delta")
-        setMessages((ms) =>
-          ms.map((m) =>
-            m.id === e.id ? { ...m, answer: m.answer + e.delta } : m,
-          ),
-        );
-      if (e.type === "answer_reasoning")
-        setMessages((ms) =>
-          ms.map((m) =>
-            m.id === e.id
-              ? { ...m, reasoning: (m.reasoning ?? "") + e.delta }
-              : m,
-          ),
-        );
+      if (e.type === "answer_delta" || e.type === "answer_reasoning") {
+        const field = e.type === "answer_delta" ? "answer" : "reasoning";
+        setMessages((ms) => appendAnswerDelta(ms, e.id, field, e.delta));
+      }
       // Display only: from the local transcription stream, never the server.
       // The strip keeps the last ten minutes for scrolling back.
       if (e.type === "caption" && current.current.audio !== "idle")
@@ -402,11 +387,10 @@ export default function App() {
         setAudio("idle");
         setSince(0);
         setAudioSource("");
-
       }
       if (["transcription_tail", "transcription_save"].includes(e.type)) {
         if (e.detail) setError(e.detail);
-        else setError(old => old === "转录暂未保存，正在重试。" ? "" : old);
+        else setError((old) => (old === "转录暂未保存，正在重试。" ? "" : old));
       }
       if (e.type === "disconnected" || e.type === "replaced") {
         setConnected(false);
@@ -495,11 +479,6 @@ export default function App() {
     localStorage.setItem("cue.captions", captionsOn ? "on" : "off");
   }, [captionsOn]);
   useEffect(() => {
-    if (audio !== "active") return;
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, [audio]);
-  useEffect(() => {
     // The host sizes the window to this element.
     const el = root.current!;
     const observer = new ResizeObserver(() => {
@@ -557,51 +536,28 @@ export default function App() {
       void attempt(() => window.cue.openPrivacy!());
   }
 
+  const answerButton = {
+    generating: sending,
+    disabled: !connected || working || audioBusy,
+    onAsk: ask,
+    onCancel: () => void attempt(cancelAnswer),
+  };
   return (
     <div className="overlay" ref={root}>
       <header className="bar glass">
-        <span
-          className={"status-dot " + (connected ? "online" : "")}
-          title={status}
-          aria-hidden="true"
-        />
-        <span className="connection sr-only" role="status">
-          {status}
-        </span>
+        <ConnectionStatus online={connected} status={status} />
         {remoteOpen && allowRemote && (
           <span className="remote-mark" title="网页已打开，可遥控此电脑">
             <DeviceMobile />
           </span>
         )}
-        <Tip label={audio === "active" ? "停止转录" : "开始转录"}>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="record-button"
-            isDisabled={!connected || audioBusy}
-            onPress={() => void toggleAudio()}
-          >
-            {audioBusy ? (
-              <>
-                <Spinner size="sm" color="current" />
-                {audio === "starting" ? "开启中" : "收尾中"}
-              </>
-            ) : audio === "active" ? (
-              <>
-                <span className="record-dot" aria-hidden="true" />
-                <span className="clock">{clock(Date.now() - since)}</span>
-                {audioSource === "remote" && (
-                  <span className="source">网页</span>
-                )}
-              </>
-            ) : (
-              <>
-                <Waveform />
-                转录
-              </>
-            )}
-          </Button>
-        </Tip>
+        <RecordButton
+          phase={audio}
+          since={since}
+          remote={audioSource === "remote"}
+          disabled={!connected}
+          onPress={toggleAudio}
+        />
         <Tip label={captionsOn ? "关闭面试官字幕" : "显示面试官字幕"}>
           <Button
             isIconOnly
@@ -614,47 +570,14 @@ export default function App() {
             <Subtitles weight={captionsOn ? "fill" : "regular"} />
           </Button>
         </Tip>
-        <Tip label={"截图并同步（Ctrl+Alt+S）；Cue 回答附最近 8 张"}>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="shot-button"
-            aria-label="截图"
-            isDisabled={!connected || working}
-            onPress={() => void shot()}
-          >
-            {working ? <Spinner size="sm" color="current" /> : <Camera />}
-            {selected.length > 0 && (
-              <span className="shot-count">{selected.length}</span>
-            )}
-          </Button>
-        </Tip>
-        {sending ? (
-          <Tip label={"停止生成"}>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="answer-button"
-              onPress={() => void attempt(() => cancelAnswer())}
-            >
-              <Stop weight="fill" />
-              停止
-            </Button>
-          </Tip>
-        ) : (
-          <Tip label={"回答当前问题（Ctrl+Alt+Enter）"}>
-            <Button
-              size="sm"
-              variant="primary"
-              className="answer-button"
-              isDisabled={!connected || working || audioBusy}
-              onPress={() => void ask()}
-            >
-              <ArrowUp weight="bold" />
-              回答
-            </Button>
-          </Tip>
-        )}
+        <ShotButton
+          label="截图并同步（Ctrl+Alt+S）；Cue 回答附最近 8 张"
+          busy={working}
+          count={selected.length}
+          disabled={!connected || working}
+          onPress={shot}
+        />
+        <AnswerButton {...answerButton} tip="回答当前问题（Ctrl+Alt+Enter）" />
         <span className="separator" aria-hidden="true" />
         <Tip label={"更多"}>
           <Button
@@ -716,20 +639,7 @@ export default function App() {
           截图已同步；Cue 回答附最近 8 张
         </div>
       )}
-      {error && (
-        <div className="notice glass" role="alert">
-          <span>{error}</span>
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            aria-label="关闭提示"
-            onPress={() => setError("")}
-          >
-            <X />
-          </Button>
-        </div>
-      )}
+      {error && <ErrorNotice message={error} dismiss={() => setError("")} />}
       {captionsOn && audio === "active" && <CaptionStrip text={captionText} />}
       {expanded && (
         <section className="card glass" aria-label="回答">
@@ -806,30 +716,7 @@ export default function App() {
                   }}
                 />
                 <kbd className="shortcut-hint">{shortcut}</kbd>
-                {sending ? (
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="secondary"
-                    className="send-button"
-                    aria-label="停止生成"
-                    onPress={() => void attempt(() => cancelAnswer())}
-                  >
-                    <Stop weight="fill" />
-                  </Button>
-                ) : (
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="primary"
-                    className="send-button"
-                    aria-label="回答"
-                    isDisabled={!connected || working || audioBusy}
-                    onPress={() => void ask()}
-                  >
-                    <ArrowUp weight="bold" />
-                  </Button>
-                )}
+                <AnswerButton {...answerButton} />
               </div>
             </div>
           </>
