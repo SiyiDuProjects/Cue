@@ -201,12 +201,15 @@ final class SyntheticPCM: @unchecked Sendable {
     let socket = ControlSocket()
     let link = SocketLink(url: URL(string: "wss://example.invalid/capture/socket")!, token: "synthetic", role: "desktop", connectionFactory: { _ in socket })
     var shotCalls = 0, failShot = false, failUpload = false, uploaded = 0
+    var heldCapture: CheckedContinuation<JSON, Error>?
+    var holdCapture = false
     var uploadEnds: [CheckedContinuation<JSON, Error>] = []
     let domain = "cue-test-" + UUID().uuidString
     let defaults = UserDefaults(suiteName: domain)!
     defer { defaults.removePersistentDomain(forName: domain) }
     let store = AppStore(capture: CaptureController { sink, _ in SyntheticSession(sink: sink, stopDelay: .zero) }, connection: link, screenshot: {
       shotCalls += 1
+      if holdCapture { return try await withCheckedThrowingContinuation { heldCapture = $0 } }
       if failShot { throw CueError("录屏权限未开启") }
       return ["request_id": "shot-\(shotCalls)", "image_data": "synthetic-original"]
     }, upload: { shot in
@@ -254,7 +257,11 @@ final class SyntheticPCM: @unchecked Sendable {
     command("answer", "ask", extra: ["text": "follow-up", "effort": "low"])
     try await wait { receipt("answer") != nil }
     require(receipt("answer")?["answer"] as? String == model.pending && asked.isEmpty && marked.first?["id"] as? String == model.pending, "ask reserves an id while waiting for all uploads")
-    command("cancel", "cancel"); try await wait { receipt("cancel") != nil }
+    let originalAnswer = model.pending
+    command("wrong-target", "cancel", extra: ["answer": "previous"])
+    try await wait { receipt("wrong-target") != nil }
+    require(model.pending == originalAnswer && receipt("wrong-target")?["ok"] as? Bool == false, "late cancel leaves the clicked answer alone")
+    command("cancel", "cancel", extra: ["answer": originalAnswer]); try await wait { receipt("cancel") != nil }
     require(model.pending.isEmpty, "cancel interrupts upload-waiting answer")
     model.text = "local question"; model.ask()
     for n in 1...3 {
@@ -275,6 +282,11 @@ final class SyntheticPCM: @unchecked Sendable {
     require(receipt("failed-upload") == nil && model.uploading == 1, "upload failure retains captured original")
     model.ask(); try await Task.sleep(for:.milliseconds(20))
     require(asked.count == 2, "failed upload blocks answer")
+    model.askWithSavedImages()
+    try await wait { asked.count == 3 }
+    require(asked.last?["images"] as? [String] == ["capture-1", "capture-3"] && model.uploading == 1,
+      "explicit fallback uses only confirmed images and retains the failed original")
+    model.handle(["type":"answer", "message":["id":model.pending,"status":"completed","context":"{}"]])
     failUpload = false; model.retryUploads(); try await wait { !uploadEnds.isEmpty }
     uploadEnds.removeFirst().resume(returning:["id":"failed-upload"]); try await wait { model.uploading == 0 }
     require(model.selected.contains("failed-upload"), "manual upload retry preserves shot")
@@ -345,6 +357,27 @@ final class SyntheticPCM: @unchecked Sendable {
       try await wait { model.uploading == 0 }
       require(model.selected.contains(expected), "only retry with matching ID releases original")
     }
+    model.handle(["type":"answer", "message":["id":model.pending,"status":"completed","context":"{}"]])
+    command("record", "start")
+    try await wait { model.audio == "active" }
+    holdCapture = true
+    command("slow", "shot")
+    try await wait { heldCapture != nil }
+    let sentBefore = asked.count
+    command("needs-slow", "ask")
+    command("stop-during-shot", "stop")
+    try await wait { receipt("stop-during-shot") != nil }
+    require(model.audio == "idle" && receipt("stop-during-shot")?["ok"] as? Bool == true, "remote stop preempts a delayed capture")
+    heldCapture?.resume(throwing: CueError("capture denied"))
+    try await wait { model.pending.isEmpty || asked.count > sentBefore }
+    require(model.pending.isEmpty && asked.count == sentBefore, "failed capture never releases an ask with a missing original")
+    model.handle(["type":"started"])
+    for _ in 0..<10 {
+      model.caption(["item":"active","text":"speech"])
+      try await Task.sleep(for: .milliseconds(80))
+    }
+    require(socket.sent.last(where: { $0["type"] as? String == "remote_state" })?["phase"] as? String == "active", "continuous captions do not starve control reports")
+    model.handle(["type":"stopped"])
     await store.disconnect()
   }
 

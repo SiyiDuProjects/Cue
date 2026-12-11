@@ -191,6 +191,14 @@ final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Se
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
     let capturedAt = Date().ISO8601Format(.init(includingFractionalSeconds: true))
+    // Keep PNG/JPEG compression away from the main actor's PCM pump.
+    return try await Task.detached(priority: .userInitiated) {
+      try Self.encodeScreenshot(image, displayID: displayID, capturedAt: capturedAt)
+    }.value
+  }
+  nonisolated private static func encodeScreenshot(
+    _ image: CGImage, displayID: CGDirectDisplayID, capturedAt: String
+  ) throws -> JSON {
     var prepared = image
     var data = NSBitmapImageRep(cgImage: prepared).representation(using: .png, properties: [:])
     var mime = "image/png"

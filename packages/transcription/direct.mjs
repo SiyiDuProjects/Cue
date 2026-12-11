@@ -431,6 +431,11 @@ export class DirectTranscription {
     const t = this.turn(c, e.item_id);
     if (e.type.endsWith(".failed")) {
       t.status = "failed";
+      t.text = "";
+      this.emit({
+        type: "transcription_tail",
+        detail: (c.role === "interviewer" ? "面试官" : "麦克风") + "有一句未识别，请补充遗漏内容。",
+      });
       t.reason = codeOf(e.error?.code || e.error?.type);
     } else {
       t.text =

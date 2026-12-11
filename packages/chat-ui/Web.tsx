@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Dropdown, Spinner } from "@heroui/react";
 import { Check, DotsThree, X } from "@phosphor-icons/react";
 import { OneExchange, shortcut, type Message } from "./Messages";
-import { CaptionStrip, joinCaptions } from "./Captions";
+import { CAPTION_WINDOW, CaptionStrip, joinCaptions } from "./Captions";
 import "./styles.css";
 
 /**
@@ -22,6 +22,7 @@ type Desktop = {
   generation: string;
   online: boolean;
   supported: boolean;
+  answerControls: boolean;
   allow: boolean;
   phase: string;
   since: number;
@@ -40,7 +41,13 @@ type Receipt = {
 };
 type View = {
   desktop: Desktop;
-  captions: { id: string; text: string; created: number }[];
+  captions: {
+    id: string;
+    text: string;
+    created: number;
+    seq: number;
+    first_seq: number;
+  }[];
   attachments: { id: string; created: number; ready: boolean }[];
   answers: Answer[];
   commands: (Receipt | null)[];
@@ -91,10 +98,15 @@ export default function Web() {
     [shots, setShots] = useState<
       Record<string, { state: "pending" | "ready" | "failed"; detail?: string }>
     >({}),
+    [accepted, setAccepted] = useState<{
+      answer: string;
+      draft: string;
+    } | null>(null),
     [error, setError] = useState(""),
     [text, setText] = useState(stored("cue.draft")),
     [effort, setEffort] = useState(stored("cue.effort"));
   const after = useRef(0),
+    captionSeq = useRef(0),
     waiting = useRef(pending),
     submitting = useRef<Promise<void>>(Promise.resolve()),
     refreshing = useRef(false),
@@ -103,6 +115,14 @@ export default function Web() {
     textNow = useRef(text);
   textNow.current = text;
   waiting.current = pending;
+
+  // The desktop can reserve an answer while the screenshot is still uploading.
+  // Keep the draft through a failed capture or cancellation before the server sees it.
+  useEffect(() => {
+    if (!accepted || !answers.has(accepted.answer)) return;
+    setText((value) => (value === accepted.draft ? "" : value));
+    setAccepted(null);
+  }, [answers, accepted]);
 
   function settle(receipts: (Receipt | null)[]) {
     const done = receipts.filter(
@@ -139,7 +159,7 @@ export default function Web() {
         r.result.answer &&
         drafts.current[r.id] === textNow.current
       )
-        setText("");
+        setAccepted({ answer: r.result.answer, draft: drafts.current[r.id] });
       delete drafts.current[r.id];
     }
     const failed = done.find((r) => r.status !== "completed");
@@ -162,9 +182,31 @@ export default function Web() {
         undefined,
         "?after=" +
           after.current +
+          "&captions=" +
+          captionSeq.current +
           (ids.length ? "&commands=" + ids.join(",") : ""),
+        AbortSignal.timeout(10000),
       );
-      setView(v);
+      if (v.desktop.phase !== "active") captionSeq.current = 0;
+      for (const c of v.captions)
+        captionSeq.current = Math.max(captionSeq.current, c.seq ?? 0);
+      setView((old) => {
+        if (!old || v.desktop.phase !== "active") return v;
+        const since = v.now - CAPTION_WINDOW;
+        if (
+          !v.captions.length &&
+          (!old.captions.length || old.captions[0].created >= since)
+        )
+          return { ...v, captions: old.captions };
+        const rows = new Map(old.captions.map((c) => [c.id, c]));
+        for (const c of v.captions) rows.set(c.id, c);
+        return {
+          ...v,
+          captions: [...rows.values()]
+            .filter((c) => c.created >= since && c.text.trim())
+            .sort((a, b) => a.created - b.created || a.first_seq - b.first_seq),
+        };
+      });
       // Once the server lists the saved attachment it owns its display, also
       // after an explicit retry of a previously failed upload.
       setShots((s) =>
@@ -185,8 +227,7 @@ export default function Web() {
           return old;
         const next = new Map(old);
         for (const a of v.answers) next.set(a.id, a);
-        for (const [id, a] of next)
-          if (a.created < since) next.delete(id);
+        for (const [id, a] of next) if (a.created < since) next.delete(id);
         return next;
       });
       settle(v.commands);
@@ -201,7 +242,10 @@ export default function Web() {
       return false;
     }
     const id = crypto.randomUUID();
-    if (type === "ask") drafts.current[id] = textNow.current;
+    if (type === "ask") {
+      setAccepted(null);
+      drafts.current[id] = textNow.current;
+    }
     if (type === "shot")
       setShots((s) => ({ ...s, [id]: { state: "pending" } }));
     setPending((p) => ({ ...p, [id]: type }));
@@ -248,7 +292,9 @@ export default function Web() {
 
   // Poll while the page is visible: faster while something is in flight.
   // Map and stable sort preserve server insertion order for same-millisecond clicks.
-  const list = Array.from(answers.values()).sort((a, b) => a.created - b.created);
+  const list = Array.from(answers.values()).sort(
+    (a, b) => a.created - b.created,
+  );
   const now = view?.now ?? Date.now(),
     messages: Message[] = list.map((a) =>
       stalled(a, now)
@@ -259,9 +305,10 @@ export default function Web() {
           }
         : a,
     );
-  const generating =
-      !!view?.desktop.pending ||
-      messages.some((m) => ["preparing", "running"].includes(m.status)),
+  const target =
+      view?.desktop.pending ||
+      messages.find((m) => ["preparing", "running"].includes(m.status))?.id,
+    generating = !!target,
     active = generating || Object.keys(pending).length > 0;
   useEffect(() => {
     let stop = false,
@@ -324,16 +371,20 @@ export default function Web() {
         detail: d?.upload_error,
       });
   }
-  async function ask() {
+  async function ask(savedOnly = false) {
     if (asking || generating) return;
-    await send("ask", { text: text.trim(), ...(effort ? { effort } : {}) });
+    await send("ask", {
+      text: text.trim(),
+      ...(effort ? { effort } : {}),
+      ...(savedOnly ? { savedOnly: true } : {}),
+    });
   }
 
   const answerButton = {
     generating,
     disabled: !usable || asking || audioBusy,
-    onAsk: ask,
-    onCancel: () => void send("cancel"),
+    onAsk: () => void ask(),
+    onCancel: () => void send("cancel", { answer: target }),
   };
   return (
     <div className="overlay web">
@@ -511,7 +562,19 @@ export default function Web() {
                 </div>
               )}
               {!!d?.upload_error && (
-                <span className="upload-error">{d.upload_error}</span>
+                <>
+                  <span className="upload-error">{d.upload_error}</span>
+                  {d.answerControls && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={answerButton.disabled || generating}
+                      onPress={() => void ask(true)}
+                    >
+                      仅用已就绪内容回答
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           )}

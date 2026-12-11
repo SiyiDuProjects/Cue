@@ -262,6 +262,22 @@ app
       await wait(
         "window.remoteResults.some(r=>r.id==='failure'&&!r.ok&&r.detail.includes('录屏权限'))",
       );
+      await remote("before-denial", "start");
+      await wait("window.remoteStates.at(-1).phase==='active'");
+      await js("window.holdShot=true;window.finishShot=null");
+      await remote("delayed-failure", "shot");
+      await wait("window.finishShot");
+      await remote("missing-image", "ask");
+      await remote("stop-on-shot", "stop");
+      await wait("window.remoteStates.at(-1).phase==='idle'");
+      await js("window.holdShot=false;window.finishShot()");
+      await wait(
+        "!window.remoteStates.at(-1).pending && window.remoteResults.some(r=>r.id==='delayed-failure')",
+      );
+      assert.equal(
+        await js("window.lastAsk?.images.includes('delayed-failure')"),
+        false,
+      );
       await js("window.failShot=false");
       await remote("remove", "unselect", { image: "delayed" });
       await wait("window.remoteResults.some(r=>r.id==='remove'&&r.ok)");
@@ -284,7 +300,15 @@ app
         (await js("window.preparedAsk.images")).includes("queued-shot"),
       );
       assert.equal(await js("window.lastAsk?.id"), oldAsk);
-      await remote("web-cancel", "cancel");
+      await remote("old-cancel", "cancel", { answer: "other" });
+      await wait("window.remoteResults.some(r=>r.id==='old-cancel'&&!r.ok)");
+      assert.equal(
+        await js("window.remoteStates.at(-1).pending"),
+        await js("window.preparedAsk.id"),
+      );
+      await remote("web-cancel", "cancel", {
+        answer: await js("window.preparedAsk.id"),
+      });
       await wait("window.remoteResults.some(r=>r.id==='web-cancel'&&r.ok)");
       await js("window.holdUpload=false;window.finishUpload()");
       await wait("window.remoteStates.at(-1).uploading===0");

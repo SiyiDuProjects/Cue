@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 import { type Event } from "./bridge";
 import {
   appendAnswerDelta,
@@ -22,7 +22,10 @@ export default function Content() {
       if (e.type === "render") setMessages(e.messages);
       if (e.type === "answer_delta" || e.type === "answer_reasoning") {
         const field = e.type === "answer_delta" ? "answer" : "reasoning";
-        setMessages((ms) => appendAnswerDelta(ms, e.id, field, e.delta));
+        // Streamed Markdown can yield to typing, cancel and other controls.
+        startTransition(() =>
+          setMessages((ms) => appendAnswerDelta(ms, e.id, field, e.delta)),
+        );
       }
     };
     window.addEventListener("cue:event", listener);

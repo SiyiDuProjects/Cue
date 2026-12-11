@@ -27,6 +27,8 @@ struct ChatRootView: View {
       if !model.uploadError.isEmpty {
         Notice(text: model.uploadError, tint: .red) {
           Button("重试上传", action: model.retryUploads)
+          Button("仅用已就绪内容回答", action: model.askWithSavedImages)
+            .disabled(!model.connected || model.audioBusy || model.sending)
         }
       } else if model.uploading > 0 {
         Notice(text: "\(model.uploading) 张截图上传中", tint: .secondary) { EmptyView() }
@@ -162,7 +164,7 @@ private struct ControlBar: View {
           }
         }
       }
-      .disabled(!model.connected || model.working)
+      .disabled(!model.connected)
       .help("截图并同步（⌃⌥⌘S）；Cue 回答附最近 8 张")
       if model.sending {
         Button(action: model.cancel) {
@@ -174,7 +176,7 @@ private struct ControlBar: View {
           Label("回答", systemImage: "arrow.up")
         }
         .buttonStyle(PillButtonStyle(prominent: true))
-        .disabled(!model.connected || model.working || model.audioBusy)
+        .disabled(!model.connected || model.audioBusy)
         .help("回答当前问题（⌃⌥⌘↩）")
       }
       Divider().frame(height: 16).padding(.horizontal, 3)
@@ -399,7 +401,7 @@ private struct Composer: View {
             Image(systemName: "arrow.up")
           }
           .buttonStyle(PillButtonStyle(prominent: true))
-          .disabled(!model.connected || model.working || model.audioBusy)
+          .disabled(!model.connected || model.audioBusy)
           .help("回答（⌘↩）")
         }
       }

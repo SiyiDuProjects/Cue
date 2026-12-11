@@ -58,7 +58,7 @@ struct Caption: Identifiable {
   @Published private(set) var remoteOpen = false
   @Published private(set) var audioSource = ""
   private var remoteGeneration = ""
-  private var remoteBusy = false
+  private var waitingForUpload = Set<String>()
   private var reported = ""
   private var reporter: AnyCancellable?
 
@@ -73,10 +73,10 @@ struct Caption: Identifiable {
     self.store = store
     self.defaults = defaults
     refreshLaunchAtLogin()
-    // Any change may alter what the web page shows; send it once things settle.
+    // Caption and answer deltas must never postpone a control change indefinitely.
     reporter =
       objectWillChange
-      .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
+      .throttle(for: .milliseconds(150), scheduler: RunLoop.main, latest: true)
       .sink { [weak self] _ in self?.reportRemote() }
   }
   /// Preview mode shares the installed app's defaults domain; never write it.
@@ -240,8 +240,13 @@ struct Caption: Identifiable {
       // command in this batch can add a screenshot to the queue.
       switch kind {
       case "ask":
-        receipt(answer: try beginAnswer(text: value["text"] as? String ?? "", effort: value["effort"] as? String ?? ""))
+        receipt(answer: try beginAnswer(
+          text: value["text"] as? String ?? "", effort: value["effort"] as? String ?? "",
+          savedOnly: value["savedOnly"] as? Bool == true))
       case "cancel":
+        guard let target = value["answer"] as? String, !target.isEmpty, target == currentAnswer else {
+          throw CueError("回答已变化，未停止其他回答。")
+        }
         try cancelAnswer()
         receipt()
       case "unselect":
@@ -256,13 +261,11 @@ struct Caption: Identifiable {
           defer { captureIDs.removeAll { $0 == id } }
           do {
             guard connected, allowRemote, generation == remoteGeneration else { throw CueError("电脑上已关闭遥控或连接已断开。") }
-            guard !remoteBusy, !working, !audioBusy else { throw CueError("电脑正在完成上一个操作。") }
-            remoteBusy = true
-            defer { remoteBusy = false }
             if kind == "shot" {
               try await captureShot(id: id)
               return // Saving the image completes the command.
             }
+            guard !audioBusy else { throw CueError("请等待音频就绪。") }
             if kind == "start", audio == "idle" { try await changeAudio(source: "remote") }
             if kind == "stop", audio == "active" { try await changeAudio(source: "") }
             receipt()
@@ -277,7 +280,7 @@ struct Caption: Identifiable {
   private func reportRemote() {
     guard connected, !remoteGeneration.isEmpty else { return }
     let value: JSON = [
-      "type": "remote_state", "version": 3, "allow": allowRemote, "phase": audio,
+      "type": "remote_state", "version": 3, "answerControls": true, "allow": allowRemote, "phase": audio,
       "since": Int((audioSince?.timeIntervalSince1970 ?? 0) * 1000), "selected": selected,
       "pending": pending, "uploading": uploading, "upload_error": String(uploadError.prefix(300)),
       "uploads": Array(Set(uploads.compactMap { $0["request_id"] as? String } + captureIDs)).sorted(),
@@ -325,28 +328,41 @@ struct Caption: Identifiable {
     do { _ = try beginAnswer(text: text, effort: effort) }
     catch { self.error = error.localizedDescription }
   }
+  func askWithSavedImages() {
+    do { _ = try beginAnswer(text: text, effort: effort, savedOnly: true) }
+    catch { self.error = error.localizedDescription }
+  }
   /// Reserve the answer before waiting, so cancel also works during upload.
-  private func beginAnswer(text: String, effort: String) throws -> String {
+  private func beginAnswer(text: String, effort: String, savedOnly: Bool = false) throws -> String {
     guard connected, !sending, !audioBusy else { throw CueError("请等待连接或上一轮回答完成。") }
-    guard uploadError.isEmpty else { throw CueError(uploadError) }
+    guard savedOnly || uploadError.isEmpty else { throw CueError(uploadError) }
     let id = UUID().uuidString.lowercased()
     var images = selected
-    for image in uploads.compactMap({ $0["request_id"] as? String }) + captureIDs where !images.contains(image) {
-      images.append(image)
+    if !savedOnly {
+      for image in uploads.compactMap({ $0["request_id"] as? String }) + captureIDs where !images.contains(image) {
+        images.append(image)
+      }
     }
+    images = Array(images.suffix(8))
+    waitingForUpload = Set(images).subtracting(selected)
     pending = id
     error = ""
     expanded = true
-    var value: JSON = ["type": "ask", "id": id, "text": text, "images": Array(images.suffix(8))]
+    var value: JSON = ["type": "ask", "id": id, "text": text, "images": images]
     if !effort.isEmpty { value["effort"] = effort }
     do { try store.answerControl(value) } catch { pending = ""; throw error }
     return id
   }
   func waitForImages(_ id: String, _ images: [String]) async throws {
-    let wanted = Set(images)
+    guard pending == id, waitingForUpload.isSubset(of: images) else { throw CueError("截图选择已变化，未发送回答。") }
+    let deadline = ContinuousClock.now + .seconds(120)
     while pending == id && connected {
+      if waitingForUpload.isEmpty { return }
+      guard ContinuousClock.now < deadline else { throw CueError("等待截图超时，未发送回答。") }
       let queued = captureIDs + uploads.compactMap { $0["request_id"] as? String }
-      if wanted.isDisjoint(with: queued) { return }
+      guard waitingForUpload.isSubset(of: queued) else {
+        throw CueError("截图未完成，未发送回答。")
+      }
       if !uploadError.isEmpty { throw CueError(uploadError) }
       try await Task.sleep(for: .milliseconds(30))
     }
@@ -355,8 +371,9 @@ struct Caption: Identifiable {
   func cancel() {
     do { try cancelAnswer() } catch { self.error = error.localizedDescription }
   }
+  private var currentAnswer: String { messages.first(where: Self.busy)?["id"] as? String ?? pending }
   private func cancelAnswer() throws {
-    let id = messages.first(where: Self.busy)?["id"] as? String ?? pending
+    let id = currentAnswer
     pending = ""  // Cancels a reserved answer which has not reached the server.
     if !id.isEmpty { try store.answerControl(["type": "cancel", "id": id]) }
   }
@@ -393,6 +410,7 @@ struct Caption: Identifiable {
         do {
           let image = try await store.uploadShot(shot)
           guard let id = image["id"] as? String, !id.isEmpty, id == shot["request_id"] as? String else { throw CueError("截图上传结果未确认。") }
+          waitingForUpload.remove(id)
           if !selected.contains(id) { selected = Array((selected + [id]).suffix(8)) }
           previews = previews.filter { selected.contains($0.key) }
           if let url = image["image_url"] as? String, let picture = Self.image(dataURL: url) { previews[id] = picture }

@@ -435,3 +435,35 @@ test("an image uploading across a question change preserves the clicked question
     ["data:image/png;base64," + Buffer.alloc(12, "s").toString("base64")],
   );
 });
+
+test("a failed transcript acknowledged before the click is visible and never passed off as speech", async (t) => {
+  const f = await setup(t);
+  await f.sentence("before", "valid speech");
+  const c = f.channel();
+  f.pcm();
+  f.client.commit(c);
+  f.confirm(c, "bad");
+  c.ws.receive({
+    type: "conversation.item.input_audio_transcription.delta",
+    item_id: "bad",
+    delta: "broken fragment",
+  });
+  c.ws.receive({
+    type: "conversation.item.input_audio_transcription.failed",
+    item_id: "bad",
+    error: { code: "audio_unintelligible" },
+  });
+  await f.drain();
+  assert.equal(f.client.outbox.size, 0);
+  assert(
+    f.events.some(
+      (e) => e.type === "transcription_tail" && /未识别/.test(e.detail),
+    ),
+  );
+  await f.ask("typed-followup");
+  assert.match(JSON.stringify(f.requests[0].input), /valid speech/);
+  assert.doesNotMatch(JSON.stringify(f.requests[0].input), /broken fragment/);
+  assert(
+    (await f.read()).transcripts.some((t) => t.status === "failed" && !t.text),
+  );
+});

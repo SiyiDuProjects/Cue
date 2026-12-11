@@ -7,7 +7,7 @@ import {
   ShotButton,
   Tip,
 } from "./Controls";
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 import { Button } from "@heroui/react";
 import {
   ArrowClockwise,
@@ -74,7 +74,7 @@ export default function App() {
     [audioSource, setAudioSource] = useState("");
   const root = useRef<HTMLDivElement>(null),
     remoteGeneration = useRef(""),
-    remoteBusy = useRef(false),
+    audioChanging = useRef(false),
     shooting = useRef(false),
     reported = useRef(""),
     // The latest handlers, for web commands arriving in the event listener.
@@ -129,9 +129,11 @@ export default function App() {
   const uploadQueue = useRef<UploadQueue | null>(null);
   const captureTail = useRef<Promise<void>>(Promise.resolve());
   const captureIDs = useRef<string[]>([]);
+  const waitingForUpload = useRef(new Set<string>());
   uploadQueue.current ??= new UploadQueue(
     (shot: Event) => window.cue.uploadScreenshot!(shot),
     (image: Event) => {
+      waitingForUpload.current.delete(image.id);
       if (!current.current.selected.includes(image.id))
         current.current.selected = [
           ...current.current.selected,
@@ -152,7 +154,10 @@ export default function App() {
       setUploadError(error);
     },
   );
-  function beginAnswer(value?: { text: string; effort?: string }) {
+  function beginAnswer(
+    value?: { text: string; effort?: string },
+    savedOnly = false,
+  ) {
     const s = current.current;
     if (
       !s.connected ||
@@ -161,7 +166,8 @@ export default function App() {
       ["starting", "stopping"].includes(s.audio)
     )
       throw Error("请等待连接或上一轮回答完成。");
-    if (uploadQueue.current!.error) throw Error(uploadQueue.current!.error);
+    if (!savedOnly && uploadQueue.current!.error)
+      throw Error(uploadQueue.current!.error);
     const id = crypto.randomUUID(),
       generation = remoteGeneration.current;
     current.current.pending = id;
@@ -169,14 +175,21 @@ export default function App() {
     setError("");
     setExpanded(true);
     const queue = uploadQueue.current!;
-    const images = [
-      ...new Set([
-        ...s.selected,
-        ...queue.items.map((shot) => shot.request_id),
-        ...captureIDs.current,
-      ]),
-    ].slice(-8);
+    const images = savedOnly
+      ? [...s.selected]
+      : [
+          ...new Set([
+            ...s.selected,
+            ...queue.items.map((shot) => shot.request_id),
+            ...captureIDs.current,
+          ]),
+        ].slice(-8);
+    const waiting = new Set(
+      images.filter((image) => !s.selected.includes(image)),
+    );
+    waitingForUpload.current = waiting;
     const waitForImages = async (signal: AbortSignal) => {
+      const deadline = performance.now() + 120000;
       // Wait only for the images selected by this click.
       for (;;) {
         signal.throwIfAborted();
@@ -185,14 +198,16 @@ export default function App() {
           remoteGeneration.current !== generation
         )
           throw Error("回答已取消或连接已变化。");
-        if (
-          !images.some(
-            (image) =>
-              captureIDs.current.includes(image) ||
-              queue.items.some((shot) => shot.request_id === image),
+        if (!waiting.size) return;
+        if (performance.now() >= deadline)
+          throw Error("等待截图超时，未发送回答。");
+        // A capture can leave the queue without producing an image.
+        for (const image of waiting)
+          if (
+            !captureIDs.current.includes(image) &&
+            !queue.items.some((shot) => shot.request_id === image)
           )
-        )
-          return;
+            throw Error("截图未完成，未发送回答。");
         if (queue.error) throw Error(queue.error);
         await new Promise((resolve) => setTimeout(resolve, 30));
       }
@@ -267,31 +282,37 @@ export default function App() {
   async function executeRemote(value: Event) {
     const { id, type, generation, expires } = value;
     if (!id || !generation || generation !== remoteGeneration.current) return;
-    let locked = false;
     try {
       if (!current.current.connected || !current.current.allowRemote)
         throw Error("电脑上已关闭遥控或连接已断开。");
       if (!(expires > value.receivedAt)) throw Error("指令已过期，没有执行。");
       let answer: string | undefined;
-      if (type === "cancel") await cancelAnswer();
-      else if (type === "unselect") {
+      if (type === "cancel") {
+        const s = current.current;
+        if (
+          !value.answer ||
+          value.answer !== (s.messages.find(busy)?.id || s.pending)
+        )
+          throw Error("回答已变化，未停止其他回答。");
+        await cancelAnswer();
+      } else if (type === "unselect") {
         current.current.selected = current.current.selected.filter(
           (i) => i !== value.image,
         );
         setSelected(current.current.selected);
       } else if (type === "ask")
-        answer = beginAnswer({ text: value.text ?? "", effort: value.effort });
-      else {
-        if (remoteBusy.current || shooting.current)
-          throw Error("电脑正在完成上一个操作。");
-        remoteBusy.current = locked = true;
+        answer = beginAnswer(
+          { text: value.text ?? "", effort: value.effort },
+          value.savedOnly === true,
+        );
+      else if (type === "shot") {
+        await actions.current.shot(id);
+        return; // Saving the image completes its command on the server.
+      } else {
         const phase = current.current.audio;
-        if (["starting", "stopping"].includes(phase))
+        if (audioChanging.current || ["starting", "stopping"].includes(phase))
           throw Error("请等待音频就绪。");
-        if (type === "shot") {
-          await actions.current.shot(id);
-          return; // Saving the image completes its command on the server.
-        } else if (
+        if (
           (type === "start" && phase === "idle") ||
           (type === "stop" && phase === "active")
         )
@@ -318,8 +339,6 @@ export default function App() {
           ok: false,
           detail,
         }).catch(() => {});
-    } finally {
-      if (locked) remoteBusy.current = false;
     }
   }
   useEffect(() => {
@@ -362,7 +381,10 @@ export default function App() {
       }
       if (e.type === "answer_delta" || e.type === "answer_reasoning") {
         const field = e.type === "answer_delta" ? "answer" : "reasoning";
-        setMessages((ms) => appendAnswerDelta(ms, e.id, field, e.delta));
+        // Streamed Markdown can yield to typing, cancel and other controls.
+        startTransition(() =>
+          setMessages((ms) => appendAnswerDelta(ms, e.id, field, e.delta)),
+        );
       }
       // Display only: from the local transcription stream, never the server.
       // The strip keeps the last ten minutes for scrolling back.
@@ -435,6 +457,7 @@ export default function App() {
     const report = {
       type: "remote_state",
       version: 3,
+      answerControls: true,
       allow: allowRemote,
       phase: audio,
       since,
@@ -491,7 +514,8 @@ export default function App() {
     // Beyond half the screen the answer scrolls inside the card.
     limit = Math.round(screen.availHeight * 0.5);
   async function changeAudio(source = "") {
-    if (audioBusy) throw Error("请等待音频就绪。");
+    if (audioBusy || audioChanging.current) throw Error("请等待音频就绪。");
+    audioChanging.current = true;
     const start = audio === "idle";
     if (start) setAudioSource(source);
     setAudio(start ? "starting" : "stopping");
@@ -500,6 +524,8 @@ export default function App() {
     } catch (e) {
       setAudio("idle");
       throw e;
+    } finally {
+      audioChanging.current = false;
     }
   }
   async function toggleAudio() {
@@ -524,7 +550,7 @@ export default function App() {
 
   const answerButton = {
     generating: sending,
-    disabled: !connected || working || audioBusy,
+    disabled: !connected || audioBusy,
     onAsk: ask,
     onCancel: () => void attempt(cancelAnswer),
   };
@@ -560,7 +586,7 @@ export default function App() {
           label="截图并同步（Ctrl+Alt+S）；Cue 回答附最近 8 张"
           busy={working}
           count={selected.length}
-          disabled={!connected || working}
+          disabled={!connected}
           onPress={shot}
         />
         <AnswerButton {...answerButton} tip="回答当前问题（Ctrl+Alt+Enter）" />
@@ -611,6 +637,16 @@ export default function App() {
             onPress={() => uploadQueue.current!.retry()}
           >
             重试上传
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            isDisabled={!connected || sending || audioBusy}
+            onPress={() =>
+              void attempt(async () => beginAnswer(undefined, true))
+            }
+          >
+            仅用已就绪内容回答
           </Button>
         </div>
       ) : (

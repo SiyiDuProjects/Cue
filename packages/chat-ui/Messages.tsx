@@ -133,23 +133,29 @@ const markdown: Components = {
 };
 
 /** Streams while the model thinks; folds away once the answer starts. */
-function Reasoning({ m }: { m: Message }) {
-  if (!m.reasoning) return null;
+const Reasoning = memo(function Reasoning({
+  text,
+  visible,
+}: {
+  text?: string;
+  visible: boolean;
+}) {
+  if (!text) return null;
   const body = (
     <div className="reasoning-text">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdown}>
-        {m.reasoning}
+        {text}
       </ReactMarkdown>
     </div>
   );
-  if (busy(m) && !m.answer) return <div className="reasoning">{body}</div>;
+  if (visible) return <div className="reasoning">{body}</div>;
   return (
     <details className="reasoning">
       <summary>思路</summary>
       {body}
     </details>
   );
-}
+});
 
 const Exchange = memo(function Exchange({ m }: { m: Message }) {
   const images = imageCount(m);
@@ -165,7 +171,7 @@ const Exchange = memo(function Exchange({ m }: { m: Message }) {
         )}
       </div>
       <div className="assistant-message">
-        <Reasoning m={m} />
+        <Reasoning text={m.reasoning} visible={busy(m) && !m.answer} />
         {m.answer && (
           <div className="markdown">
             <ReactMarkdown
