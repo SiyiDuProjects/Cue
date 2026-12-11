@@ -14,7 +14,7 @@ Cue 按一条时间线提供最近一小时的上下文，最多回放 16 轮已
 
 在 ChatGPT 中，现有 Cue 插件使用 `https://cue-app.dusiyi0916.chatgpt.site/mcp`，只提供只读工具：让 ChatGPT 读取 Cue 的转录、截图和资料后回答。首次读取最新内容并返回 cursor，之后带上 cursor 只给新增和修订；旧 cursor 只会重复，不会跳过内容。每次最多四张原图，需要更早内容时可补读历史。
 
-当前发布与真实设备验证范围见[网页遥控发布记录](docs/releases/2026-10-11-web-remote.md)。
+Windows x64 可下载 [Cue 0.4.4 安装包](https://github.com/SiyiDuProjects/Cue/releases/download/v0.4.4/Cue-Setup-0.4.4.exe)和 [SHA-256 校验文件](https://github.com/SiyiDuProjects/Cue/releases/download/v0.4.4/Cue-Setup-0.4.4.exe.sha256)。
 
 ## 代码
 
@@ -24,7 +24,7 @@ Cue 按一条时间线提供最近一小时的上下文，最多回放 16 轮已
 - `apps/desktop`：Windows Electron 宿主与打包。
 - [云端](apps/cloud/README.md)：私有独立仓库，Sites、D1、R2、模型和设置页。桌面构建不依赖此仓库。
 
-源码版本 0.4.3。实际发布与验收状态见 [发布记录](docs/releases/2026-11-07-cue-0.4.3.md)，不能由源码版本推断安装状态。重构前历史保存在 `baseline-20261007` / `legacy-v12`；VPS 私人历史保留。
+Windows x64 安装包版本为 0.4.4，Mac 为 0.4.3 Build 39，均使用 `cue-chat-v4`。实际发布与验收状态见[发布记录](docs/releases/2026-12-11-timeline.md)。重构前历史保存在 `baseline-20261007` / `legacy-v12`；VPS 私人历史保留。
 
 ## 验证与打包
 
